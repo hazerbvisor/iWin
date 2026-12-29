@@ -1,3 +1,4 @@
+
 //! Offline AArch64 scalar lowering for the three original, bundled WinPad demos.
 //! Each eligible guest instruction becomes one arithmetic instruction over
 //! fixed scalar input registers X0, X1, X2 (or their W views), output in X0.
@@ -63,7 +64,7 @@ pub struct Report {
     pub sites: Vec<Site>,
 }
 
-fn lower(rva: usize, word: u32) -> Option<Site> {
+pub(crate) fn lower(rva: usize, word: u32) -> Option<Site> {
     use Operand::Zero;
     let i = ir::decode(word);
     if i.rd == 31 {
