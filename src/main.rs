@@ -30,7 +30,26 @@ fn main() -> ExitCode {
 fn cli() -> Result<u32, String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let usage =
-        "usage: winpad dvrt-selftest | winpad run|aot|jit FILE.exe [FRAME.bgra] | winpad link|link-aot|link-jit FILE.exe [SCHEMA] | winpad inventory|inventory-needs|inventory-eager|inventory-needs-eager FILE.exe [SCHEMA] | winpad input-demo|input-demo-aot|input-demo-jit A|B X Y [FRAME.bgra] | winpad inspect FILE.exe | winpad media FILE | winpad iso-extents ISO | winpad unwrap ISO OUTPUT";
+        "usage: winpad arm64-compile-report | winpad dvrt-selftest | winpad run|aot|jit FILE.exe [FRAME.bgra] | winpad link|link-aot|link-jit FILE.exe [SCHEMA] | winpad inventory|inventory-needs|inventory-eager|inventory-needs-eager FILE.exe [SCHEMA] | winpad input-demo|input-demo-aot|input-demo-jit A|B X Y [FRAME.bgra] | winpad inspect FILE.exe | winpad media FILE | winpad iso-extents ISO | winpad unwrap ISO OUTPUT";
+    if args
+        .first()
+        .is_some_and(|arg| arg == "arm64-compile-report")
+    {
+        if args.len() != 1 {
+            return Err("arm64-compile-report accepts no input files or extra arguments".into());
+        }
+        use winpad::arm64_compile::{compile_sample, Sample};
+        println!("ARM64 arithmetic compiler (compile-only; no native execution)");
+        for sample in [Sample::Hello, Sample::Services, Sample::Draw] {
+            let report = compile_sample(sample)?;
+            println!(
+                "{sample:?}: {} of {} instruction words lowered",
+                report.sites.len(),
+                report.instructions_scanned
+            );
+        }
+        return Ok(0);
+    }
     if args.first().is_some_and(|arg| arg == "dvrt-selftest") {
         if args.len() != 1 {
             return Err("dvrt-selftest accepts no input files or extra arguments".into());

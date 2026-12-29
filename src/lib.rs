@@ -1,5 +1,6 @@
 //! WinPad's interpreter and per-run compatibility environment.
 pub mod apiset;
+pub mod arm64_compile;
 mod dvrt;
 mod dynamic;
 pub use dvrt::FixupSummary;
