@@ -1,0 +1,78 @@
+# Manual device build. No certificates, profiles or store publishing required.
+# The exported IPA is unsigned and must be legitimately signed before installation.
+workflows:
+  iwin-ios-unsigned:
+    name: iWin - unsigned ARM64 iOS IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: latest
+      vars:
+        XCODE_PROJECT: ios/WinPad.xcodeproj
+        XCODE_SCHEME: WinPad
+    scripts:
+      - name: Prepare Rust and check Apple SDK
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            RUSTUP_INSTALLER="${TMPDIR:-/tmp}/iwin-rustup-install.sh"
+            curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
+              https://sh.rustup.rs -o "$RUSTUP_INSTALLER"
+            sh "$RUSTUP_INSTALLER" -y --profile minimal
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          rustc --version
+          cargo --version
+      - name: Verify native host Rust tests
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo test --locked --offline
+      - name: Build Rust static library for iOS ARM64
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          scripts/ios-prepare.sh device
+          test -s target/aarch64-apple-ios/release/libwinpad.a
+          xcrun lipo -archs target/aarch64-apple-ios/release/libwinpad.a | grep -qw arm64
+      - name: Build unsigned native iWin app
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          mkdir -p build/logs
+          xcodebuild \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$CM_BUILD_DIR/build/DerivedData" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            build 2>&1 | tee build/logs/xcodebuild.log
+      - name: Package unsigned IPA
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          APP="$CM_BUILD_DIR/build/DerivedData/Build/Products/Release-iphoneos/WinPad.app"
+          test -d "$APP"
+          EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          test -f "$APP/$EXECUTABLE"
+          xcrun lipo -archs "$APP/$EXECUTABLE" | grep -qw arm64
+          mkdir -p build/ipa build/package/Payload
+          ditto "$APP" build/package/Payload/WinPad.app
+          (cd build/package && COPYFILE_DISABLE=1 zip -qry ../ipa/iWin-unsigned.ipa Payload)
+          unzip -t build/ipa/iWin-unsigned.ipa
+          shasum -a 256 build/ipa/iWin-unsigned.ipa > build/ipa/iWin-unsigned.ipa.sha256
+    artifacts:
+      - build/ipa/iWin-unsigned.ipa
+      - build/ipa/iWin-unsigned.ipa.sha256
+      - build/logs/xcodebuild.log
