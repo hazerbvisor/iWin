@@ -1,3 +1,4 @@
+
 use crate::{run_with, services::FRAME, Backend};
 use std::{ffi::c_char, panic::catch_unwind, ptr, slice};
 
@@ -53,6 +54,15 @@ pub unsafe extern "C" fn winpad_run_block(
     pixels_len: usize,
 ) -> i32 {
     unsafe { dispatch(exe, len, report, capacity, bgra, pixels_len, Backend::Block) }
+}
+/// # Safety
+/// Same disjoint buffer contract as winpad_run.
+#[no_mangle]
+pub unsafe extern "C" fn winpad_run_hybrid(
+    exe: *const u8, len: usize, report: *mut c_char, capacity: usize,
+    bgra: *mut u8, pixels_len: usize,
+) -> i32 {
+    unsafe { dispatch(exe, len, report, capacity, bgra, pixels_len, Backend::Hybrid) }
 }
 unsafe fn dispatch(
     exe: *const u8,
@@ -116,6 +126,7 @@ pub unsafe extern "C" fn winpad_run_linked_sample(
         0 => Backend::Interpreter,
         1 => Backend::Aot,
         2 => Backend::Block,
+        4 => Backend::Hybrid,
         _ => {
             write("Invalid sample execution mode");
             return -1;
@@ -176,6 +187,7 @@ pub unsafe extern "C" fn winpad_run_attach_sample(
         0 => Backend::Interpreter,
         1 => Backend::Aot,
         2 => Backend::Block,
+        4 => Backend::Hybrid,
         _ => {
             write("Invalid sample execution mode");
             return -1;
@@ -235,6 +247,7 @@ pub unsafe extern "C" fn winpad_run_tls_sample(
         0 => Backend::Interpreter,
         1 => Backend::Aot,
         2 => Backend::Block,
+        4 => Backend::Hybrid,
         _ => {
             write("Invalid sample execution mode");
             return -1;
@@ -422,6 +435,7 @@ pub unsafe extern "C" fn winpad_run_input_sample(
         0 => Backend::Interpreter,
         1 => Backend::Aot,
         2 => Backend::Block,
+        4 => Backend::Hybrid,
         _ => {
             write("Invalid sample execution mode");
             return -1;
