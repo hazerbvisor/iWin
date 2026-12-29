@@ -1,4 +1,5 @@
 
+
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -347,7 +348,7 @@ private struct RuntimeStatusCard: View {
             Text("AOT").tag(Interpreter.Mode.compiledSample)
             Text("Block interpreter").tag(Interpreter.Mode.blockSample)
             Text("Hybrid").tag(Interpreter.Mode.hybrid)
-        
+        }
         .disabled(running)
         .accessibilityIdentifier("mode.selector")
     }
