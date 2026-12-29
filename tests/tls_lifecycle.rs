@@ -74,7 +74,7 @@ fn lifecycle_aot_parity() {
     compiled(Backend::Aot);
 }
 
-#[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(native_jit)]
 #[test]
 fn lifecycle_jit_parity() {
     compiled(Backend::Jit);
@@ -98,7 +98,7 @@ fn explicit_initial_exit_keeps_other_worker_alive() {
     assert_eq!(a.output, b.output);
     assert_eq!(a.calls, b.calls);
     assert_eq!(a.steps, b.steps);
-    #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(native_jit)]
     {
         let c = run_with(MAIN_EXIT, Backend::Jit).unwrap();
         assert_eq!(a.exit, c.exit);

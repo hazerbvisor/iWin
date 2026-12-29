@@ -98,7 +98,7 @@ llvm-readobj --unwind fixtures/unwind/unwind-root.exe
 cargo run --locked --offline -- inspect fixtures/unwind/unwind-root.exe
 cargo run --locked --offline -- run fixtures/unwind/unwind-root.exe
 cargo run --locked --offline -- aot fixtures/unwind/unwind-root.exe
-# Exact original sample only, Linux host arithmetic JIT experiment:
+# Exact original sample only, Linux host block JIT:
 cargo run --locked --offline --features llvm-jit -- jit fixtures/unwind/unwind-root.exe
 ```
 
@@ -112,7 +112,7 @@ metadata, and preservation of PE load-config/hybrid guards.
 
 The original program exits 0 in 134 steps with exactly three
 RtlCaptureStackBackTrace calls in interpreter, exact bundled AOT
-and Linux hybrid LLVM JIT (nine native arithmetic calls). Both
+and Linux LLVM JIT (42 native calls covering 97 instructions). Both
 negative guest fixtures reject. The documented original root's
 LLVM inspection confirms three packed CR3 records, no hand-patched
 unwind metadata.
@@ -203,7 +203,7 @@ to check return addresses, skip/count and untouched output slots.
 The raw Microsoft function code and individual unwind addresses
 were not inspected, executed, retained or copied into tests.
 The original full fixture exits 0 in 135 interpreter/AOT/host-LLVM-JIT
-steps with three capture calls and nine native JIT arithmetic calls.
+steps with three capture calls and 43 native JIT calls covering 98 instructions.
 The original packed fixture remains byte-identical and unchanged
 at 134 steps.
 

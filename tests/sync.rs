@@ -76,7 +76,7 @@ fn synchronization_aot_parity() {
     compiled(Backend::Aot);
 }
 
-#[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(native_jit)]
 #[test]
 fn synchronization_jit_parity() {
     compiled(Backend::Jit);
@@ -97,7 +97,7 @@ fn queued_mutex_handoff_abandonment_and_finite_thread_wait() {
     assert_eq!(a.output, b.output);
     assert_eq!(a.steps, b.steps);
     assert_eq!(a.calls, b.calls);
-    #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(native_jit)]
     {
         let c = run_with(HANDOFF, Backend::Jit).unwrap();
         assert_eq!(a.exit, c.exit);

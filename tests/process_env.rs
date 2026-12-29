@@ -53,7 +53,7 @@ fn parity(mode: Backend) {
 fn environment_aot_parity() {
     parity(Backend::Aot);
 }
-#[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(native_jit)]
 #[test]
 fn environment_jit_parity() {
     parity(Backend::Jit);
@@ -86,7 +86,7 @@ fn linked_main_and_dll_identity_are_guest_paths() {
     assert_eq!(a.output, b.output);
     assert_eq!(a.steps, b.steps);
     assert_eq!(a.calls, b.calls);
-    #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(native_jit)]
     {
         let c = linked(Backend::Jit);
         assert_eq!(a.exit, c.exit);

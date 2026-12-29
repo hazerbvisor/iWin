@@ -88,7 +88,7 @@ fn parity(mode: Backend) {
 fn guest_window_aot_parity() {
     parity(Backend::Aot);
 }
-#[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(native_jit)]
 #[test]
 fn guest_window_jit_parity() {
     parity(Backend::Jit);

@@ -1,5 +1,33 @@
 # WinPad handoff
 
+## Native block compiler
+
+The [execution engine](docs/runtime.md) now uses the same SSA compiler for native AOT and Linux LLVM ORC JIT. Earlier entries below record historical results, including the retired arithmetic-only backend.
+
+On x86-64 Linux with Rust 1.85.1 and LLVM 19, 206 default debug tests and 219 LLVM-enabled release tests passed. The release suite compared all 2,648 generated spans with the CPU interpreter using 16 register and NZCV input patterns per span. It also tested fuel, quantum boundaries, a new loop in a PE outside the build manifest, mixed known and new guest modules, and first-use DLL binding. All 66 fixture checksum entries passed.
+
+All four runs of `draw.exe` returned 0, completed 1,153,538 scheduler steps, made 64,000 SetPixelV calls and produced identical 256,000-byte BGRA output. Synthetic trap and return ticks are excluded from the instruction columns.
+
+| Mode | AOT calls | AOT instructions | JIT compilations | JIT calls | JIT instructions | Interpreted instructions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| AOT | 192,247 | 1,089,293 | 0 | 0 | 0 | 233 |
+| JIT | 0 | 0 | 52 | 192,446 | 1,089,492 | 34 |
+| Hybrid | 192,247 | 1,089,293 | 1 | 199 | 199 | 34 |
+
+The table below gives median full launch times in milliseconds over 21 runs of `cargo run --release --locked --offline --features llvm-jit --example bench -- 21` on this shared x86-64 host. Each launch starts with an empty per-process cache. Timing varied with host load. The JIT-only draw run spent 81.829 ms compiling code in the median launch. Hybrid compiled only one missing block and reused it for 199 calls.
+
+| Windows ARM64 program | Interpreter | AOT | JIT | Hybrid |
+| --- | ---: | ---: | ---: | ---: |
+| hello.exe | 0.064 | 0.013 | 12.526 | 0.018 |
+| services.exe | 0.034 | 0.050 | 176.502 | 0.057 |
+| draw.exe | 17.701 | 12.436 | 97.135 | 14.947 |
+
+The ARM64 Linux build ran under QEMU 10.0.13 with ARM64 LLVM 19. All 21 runtime, delay-load and linked-module tests passed when the CLI subprocess also used the QEMU launcher. AOT, JIT and hybrid draw output matched the x86-64 interpreter byte for byte. These are emulation checks. Physical ARM64 performance remains unverified.
+
+The Swift 6.0.3 Linux bridge smoke test passed, including the complete pixel comparison. The offline iOS preparation script produced a Mach-O ARM64 static archive with the bridge exports and no LLVM ORC references. The existing unsigned Codemagic workflow is unchanged. Xcode linking, Codemagic execution, signing and physical iPad verification remain outstanding. iOS JIT remains unavailable.
+
+## Historical checkpoints
+
 Verified on the Linux x86-64 cloud host. Three standalone original Windows ARM64 programs returned exit code 0 in interpreter, build-time AOT and optional hybrid LLVM JIT modes.
 
 | File | Steps | Linux JIT arithmetic calls | Verified effects |

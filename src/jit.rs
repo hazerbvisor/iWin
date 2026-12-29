@@ -1,179 +1,242 @@
-//! Linux x86-64 research backend for *bundled* test programs only.
-//! LLVM receives fixed arithmetic templates, no memory access, control flow,
-//! symbol lookup from guest strings or pointers to guest/host state.
+//! Opt-in Linux LLVM 19 ORC backend. One LLJIT owns all code for one
+//! process. Generated code can address only fixed, compiler-selected slots
+//! in the integer register bank and the six-word control snapshot.
 use crate::{
+    compiler::{
+        Bin::*,
+        Plan,
+        Value::{self, *},
+        SP, V,
+    },
     cpu::Cpu,
-    ir::{decode, Instruction, Op},
     Res,
 };
 use std::{
-    collections::BTreeMap,
     ffi::{c_char, c_void, CStr, CString},
+    fmt::Write,
     ptr,
     sync::Once,
 };
 
 type Handle = *mut c_void;
-type Arithmetic = unsafe extern "C" fn(u64, u64, u64) -> u64;
+type Function = unsafe extern "C" fn(*mut u64, *mut u64);
 #[link(name = "LLVM-19")]
 extern "C" {
-    fn LLVMLinkInMCJIT();
+    #[cfg(target_arch = "x86_64")]
     fn LLVMInitializeX86TargetInfo();
+    #[cfg(target_arch = "x86_64")]
     fn LLVMInitializeX86Target();
+    #[cfg(target_arch = "x86_64")]
     fn LLVMInitializeX86TargetMC();
+    #[cfg(target_arch = "x86_64")]
     fn LLVMInitializeX86AsmPrinter();
-    fn LLVMContextCreate() -> Handle;
-    fn LLVMContextDispose(context: Handle);
+    #[cfg(target_arch = "aarch64")]
+    fn LLVMInitializeAArch64TargetInfo();
+    #[cfg(target_arch = "aarch64")]
+    fn LLVMInitializeAArch64Target();
+    #[cfg(target_arch = "aarch64")]
+    fn LLVMInitializeAArch64TargetMC();
+    #[cfg(target_arch = "aarch64")]
+    fn LLVMInitializeAArch64AsmPrinter();
+    fn LLVMOrcCreateLLJIT(out: *mut Handle, builder: Handle) -> Handle;
+    fn LLVMOrcDisposeLLJIT(jit: Handle) -> Handle;
+    fn LLVMOrcLLJITGetMainJITDylib(jit: Handle) -> Handle;
+    fn LLVMOrcCreateNewThreadSafeContext() -> Handle;
+    fn LLVMOrcThreadSafeContextGetContext(ctx: Handle) -> Handle;
+    fn LLVMOrcDisposeThreadSafeContext(ctx: Handle);
+    fn LLVMOrcCreateNewThreadSafeModule(module: Handle, ctx: Handle) -> Handle;
+    fn LLVMOrcLLJITAddLLVMIRModule(jit: Handle, dylib: Handle, module: Handle) -> Handle;
+    fn LLVMOrcLLJITLookup(jit: Handle, address: *mut u64, name: *const c_char) -> Handle;
     fn LLVMCreateMemoryBufferWithMemoryRangeCopy(
         data: *const c_char,
         len: usize,
         name: *const c_char,
     ) -> Handle;
     fn LLVMParseIRInContext(
-        context: Handle,
+        ctx: Handle,
         buffer: Handle,
         module: *mut Handle,
         err: *mut *mut c_char,
     ) -> i32;
-    fn LLVMCreateJITCompilerForModule(
-        engine: *mut Handle,
-        module: Handle,
-        level: u32,
-        err: *mut *mut c_char,
-    ) -> i32;
-    fn LLVMGetFunctionAddress(engine: Handle, name: *const c_char) -> u64;
     fn LLVMDisposeMessage(err: *mut c_char);
-    fn LLVMDisposeExecutionEngine(engine: Handle);
+    fn LLVMGetErrorMessage(err: Handle) -> *mut c_char;
+    fn LLVMDisposeErrorMessage(err: *mut c_char);
 }
-struct Module {
-    context: Handle,
-    engine: Handle,
-}
-impl Drop for Module {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.engine.is_null() {
-                LLVMDisposeExecutionEngine(self.engine)
-            }
-            if !self.context.is_null() {
-                LLVMContextDispose(self.context)
-            }
-        }
+
+fn check(error: Handle) -> Res<()> {
+    if error.is_null() {
+        return Ok(());
+    }
+    unsafe {
+        let ptr = LLVMGetErrorMessage(error);
+        let msg = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+        LLVMDisposeErrorMessage(ptr);
+        Err(format!("JIT unavailable: {msg}"))
     }
 }
 
-fn lower(i: Instruction) -> Option<String> {
-    let raw = i.raw;
-    if i.rd == 31 {
-        return None;
-    }
-    let body = match i.op {
-        Op::Multiply => {
-            let op = if raw & (1 << 15) == 0 { "add" } else { "sub" };
-            format!("%prod = mul i64 %a, %b\n%v = {op} i64 %c, %prod")
-        }
-        Op::AddSub if raw & (1 << 29) == 0 => {
-            let op = if raw & (1 << 30) == 0 { "add" } else { "sub" };
-            if raw & (1 << 28) != 0 {
-                let imm = ((raw >> 10) & 4095) << if raw & (1 << 22) != 0 { 12 } else { 0 };
-                format!("%v = {op} i64 %a, {imm}")
-            } else if raw & (3 << 22) == 0 && ((raw >> 10) & 63) < i.width {
-                let n = (raw >> 10) & 63;
-                format!("%shift = shl i64 %b, {n}\n%v = {op} i64 %a, %shift")
-            } else {
-                return None;
+fn emit(plan: &Plan, name: &str) -> String {
+    let mut out = format!("define void @{name}(ptr noalias %x, ptr noalias %ctrl) {{\n");
+    let mut loaded = [false; V + 1];
+    let address = |out: &mut String, i: usize| {
+        let (base, idx) = if i < SP { ("x", i) } else { ("ctrl", i - SP) };
+        writeln!(out, "%p{i} = getelementptr i64, ptr %{base}, i64 {idx}").unwrap();
+    };
+    let value = |out: &mut String, loaded: &mut [bool], v: Value| match v {
+        Imm(x) => x.to_string(),
+        Temp(k) => format!("%t{k}"),
+        Input(i) => {
+            if !loaded[i] {
+                address(out, i);
+                loaded[i] = true;
+                writeln!(out, "%r{i} = load i64, ptr %p{i}").unwrap();
             }
+            format!("%r{i}")
         }
-        _ => return None,
     };
-    let mask = if i.width == 32 {
-        u32::MAX as u64
-    } else {
-        u64::MAX
-    };
-    Some(format!("define i64 @wp_{raw}(i64 %a, i64 %b, i64 %c) {{\n{body}\n%r = and i64 %v, {mask}\nret i64 %r\n}}\n"))
+    let live = plan.live();
+    for (k, &(op, a, b)) in plan.nodes.iter().enumerate() {
+        if !live[k] {
+            continue;
+        }
+        let a = value(&mut out, &mut loaded, a);
+        let b = value(&mut out, &mut loaded, b);
+        let inst = match op {
+            Add => "add",
+            Sub => "sub",
+            Mul => "mul",
+            And => "and",
+            Or => "or",
+            Xor => "xor",
+            Shl => "shl",
+            Shr => "lshr",
+            Eq => "icmp eq",
+            Lt => "icmp ult",
+        };
+        if matches!(op, Eq | Lt) {
+            writeln!(
+                out,
+                "%c{k} = {inst} i64 {a}, {b}\n%t{k} = zext i1 %c{k} to i64"
+            )
+            .unwrap();
+        } else {
+            writeln!(out, "%t{k} = {inst} i64 {a}, {b}").unwrap();
+        }
+    }
+    // Materialize all copy sources before committing any destination.
+    let mut stores = Vec::new();
+    for (i, &v) in plan.regs.iter().enumerate() {
+        if v != Input(i) {
+            stores.push((i, value(&mut out, &mut loaded, v)));
+        }
+    }
+    for (i, src) in stores {
+        if !loaded[i] {
+            address(&mut out, i)
+        }
+        writeln!(out, "store i64 {src}, ptr %p{i}").unwrap();
+    }
+    out + "ret void\n}\n"
 }
 
 pub struct Jit {
-    _module: Module,
-    funcs: BTreeMap<u32, Arithmetic>,
-    pub count: u64,
+    engine: Handle,
+    functions: Vec<Function>,
+}
+impl Drop for Jit {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = check(LLVMOrcDisposeLLJIT(self.engine));
+        }
+    }
 }
 impl Jit {
-    pub fn new(words: impl IntoIterator<Item = u32>) -> Res<Self> {
-        let mut definitions = BTreeMap::new();
-        for word in words {
-            if let Some(body) = lower(decode(word)) {
-                definitions.insert(word, body);
-            }
-        }
-        if definitions.is_empty() {
-            return Err("no eligible arithmetic instructions".into());
-        }
-        let text = definitions.values().cloned().collect::<String>();
+    pub fn new() -> Res<Self> {
         static INIT: Once = Once::new();
         INIT.call_once(|| unsafe {
-            LLVMLinkInMCJIT();
-            LLVMInitializeX86TargetInfo();
-            LLVMInitializeX86Target();
-            LLVMInitializeX86TargetMC();
-            LLVMInitializeX86AsmPrinter();
+            #[cfg(target_arch = "x86_64")]
+            {
+                LLVMInitializeX86TargetInfo();
+                LLVMInitializeX86Target();
+                LLVMInitializeX86TargetMC();
+                LLVMInitializeX86AsmPrinter();
+            }
+            #[cfg(target_arch = "aarch64")]
+            {
+                LLVMInitializeAArch64TargetInfo();
+                LLVMInitializeAArch64Target();
+                LLVMInitializeAArch64TargetMC();
+                LLVMInitializeAArch64AsmPrinter();
+            }
         });
-        // LLVM's parser consumes the buffer, and the engine takes the module.
-        // Its context must stay live until the engine has been disposed.
+        let mut engine = ptr::null_mut();
+        unsafe { check(LLVMOrcCreateLLJIT(&mut engine, ptr::null_mut()))? }
+        Ok(Self {
+            engine,
+            functions: Vec::new(),
+        })
+    }
+
+    pub fn compile(&mut self, plan: &Plan) -> Res<usize> {
+        let id = self.functions.len();
+        let name = format!("wp_{id}");
+        let text = emit(plan, &name);
+        let name = CString::new(name).unwrap();
         unsafe {
-            let mut module = Module {
-                context: LLVMContextCreate(),
-                engine: ptr::null_mut(),
-            };
+            let ctx = LLVMOrcCreateNewThreadSafeContext();
             let buf = LLVMCreateMemoryBufferWithMemoryRangeCopy(
                 text.as_ptr().cast(),
                 text.len(),
-                c"winpad".as_ptr(),
+                name.as_ptr(),
             );
             let mut ir = ptr::null_mut();
             let mut err = ptr::null_mut();
-            if LLVMParseIRInContext(module.context, buf, &mut ir, &mut err) != 0
-                || LLVMCreateJITCompilerForModule(&mut module.engine, ir, 2, &mut err) != 0
+            // Parsing consumes buf. Wrapping the module shares ownership
+            // of ctx, and AddLLVMIRModule consumes the wrapper on all paths.
+            if LLVMParseIRInContext(
+                LLVMOrcThreadSafeContextGetContext(ctx),
+                buf,
+                &mut ir,
+                &mut err,
+            ) != 0
             {
-                if err.is_null() {
-                    return Err("LLVM compilation failed".into());
-                }
-                let message = CStr::from_ptr(err).to_string_lossy().into_owned();
+                LLVMOrcDisposeThreadSafeContext(ctx);
+                let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
                 LLVMDisposeMessage(err);
-                return Err(message);
+                return Err(format!("JIT IR error: {msg}"));
             }
-            let mut funcs = BTreeMap::new();
-            for raw in definitions.keys() {
-                let name = CString::new(format!("wp_{raw}")).unwrap();
-                let address = LLVMGetFunctionAddress(module.engine, name.as_ptr());
-                if address == 0 {
-                    return Err("LLVM could not resolve arithmetic function".into());
-                }
-                // All definitions above have precisely this scalar C ABI.
-                funcs.insert(*raw, std::mem::transmute::<u64, Arithmetic>(address));
+            let module = LLVMOrcCreateNewThreadSafeModule(ir, ctx);
+            LLVMOrcDisposeThreadSafeContext(ctx);
+            let dylib = LLVMOrcLLJITGetMainJITDylib(self.engine);
+            check(LLVMOrcLLJITAddLLVMIRModule(self.engine, dylib, module))?;
+            let mut address = 0;
+            check(LLVMOrcLLJITLookup(self.engine, &mut address, name.as_ptr()))?;
+            if address == 0 {
+                return Err("JIT unavailable: missing block".into());
             }
-            Ok(Self {
-                _module: module,
-                funcs,
-                count: 0,
-            })
+            // The only symbol looked up is our own definition, with the
+            // exact C ABI above. No pointer outlives this engine.
+            self.functions
+                .push(std::mem::transmute::<u64, Function>(address));
         }
+        Ok(id)
     }
-    pub fn try_step(&mut self, cpu: &mut Cpu, i: Instruction) -> bool {
-        let Some(f) = self.funcs.get(&i.raw) else {
-            return false;
-        };
-        let r = |index: usize| cpu.x.get(index).copied().unwrap_or(0);
-        let lhs = if i.op == Op::AddSub && i.raw & (1 << 28) != 0 && i.rn == 31 {
-            cpu.sp
-        } else {
-            r(i.rn)
-        };
-        let result = unsafe { f(lhs, r(i.rm), r(((i.raw >> 10) & 31) as usize)) };
-        cpu.x[i.rd] = result;
-        cpu.pc = cpu.pc.wrapping_add(4);
-        self.count += 1;
-        true
+
+    pub fn run(&self, id: usize, cpu: &mut Cpu) {
+        let mut ctrl = [
+            cpu.sp,
+            cpu.pc,
+            cpu.n as u64,
+            cpu.z as u64,
+            cpu.c as u64,
+            cpu.v as u64,
+        ];
+        unsafe { self.functions[id](cpu.x.as_mut_ptr(), ctrl.as_mut_ptr()) }
+        cpu.sp = ctrl[0];
+        cpu.pc = ctrl[1];
+        cpu.n = ctrl[2] != 0;
+        cpu.z = ctrl[3] != 0;
+        cpu.c = ctrl[4] != 0;
+        cpu.v = ctrl[5] != 0;
     }
 }

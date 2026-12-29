@@ -31,7 +31,7 @@ fn relocated_executable_and_unrecognized_input() {
     assert!(run_with(&data, Backend::Aot)
         .unwrap_err()
         .contains("exact bundled"));
-    #[cfg(not(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(not(native_jit))]
     assert!(run_with(HELLO, Backend::Jit)
         .unwrap_err()
         .contains("unavailable"));
@@ -68,7 +68,7 @@ fn cli_returns_guest_status_and_errors() {
     assert!(String::from_utf8(out.stdout)
         .unwrap()
         .contains("Hello from Windows ARM64!"));
-    #[cfg(not(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(not(native_jit))]
     {
         let err = Command::new(bin)
             .args(["jit", "fixtures/hello.exe"])
@@ -122,7 +122,7 @@ fn ahead_of_time_and_interpreted_results_agree() {
     }
 }
 
-#[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(native_jit)]
 #[test]
 fn llvm_arithmetic_matches_interpreter() {
     for input in [HELLO, DRAW, SERVICES] {
@@ -138,4 +138,60 @@ fn llvm_arithmetic_matches_interpreter() {
     let mut altered = DRAW.to_vec();
     altered[7] ^= 1;
     assert!(run_with(&altered, Backend::Jit).is_err());
+}
+
+#[cfg(native_jit)]
+#[test]
+fn new_code_compiles_on_demand_reuses_loop_and_checks_faults() {
+    // mov w0,#100; subs w0,w0,#1; b.ne -4; ret
+    let input = program(&[0x52800c80, 0x71000400, 0x54ffffe1, 0xd65f03c0]);
+    let result = run_with(&input, Backend::Hybrid).unwrap();
+    assert_eq!((result.exit, result.steps), (0, 203));
+    let stats = result.native;
+    assert_eq!((stats.aot_calls, stats.interpreted), (0, 0));
+    assert_eq!(
+        (stats.compilations, stats.jit_calls, stats.jit_steps),
+        (3, 101, 202)
+    );
+    assert_eq!((stats.cache_hits, stats.cache_misses), (98, 3));
+    for ops in [
+        &[0xd4000001][..],
+        &[0xf9400000],
+        &[0x10000000, 0xf9000000],
+        &[0xd10023ff, 0xf90003e0],
+    ] {
+        let input = program(ops);
+        assert_eq!(
+            run_with(&input, Backend::Hybrid).unwrap_err(),
+            run(&input).unwrap_err()
+        );
+    }
+}
+
+#[cfg(not(native_jit))]
+#[test]
+fn hybrid_requires_native_jit_support() {
+    assert!(run_with(HELLO, Backend::Hybrid)
+        .unwrap_err()
+        .contains("JIT unavailable"));
+}
+
+#[test]
+fn draw_native_coverage_and_cache_reuse() {
+    for mode in [
+        Backend::Aot,
+        #[cfg(native_jit)]
+        Backend::Jit,
+        #[cfg(native_jit)]
+        Backend::Hybrid,
+    ] {
+        let out = run_with(DRAW, mode).unwrap();
+        let n = out.native;
+        assert_eq!(n.aot_steps + n.jit_steps + n.interpreted, 1_089_526);
+        assert!(n.cache_hits > 100_000 && n.cache_misses < 150, "{n:?}");
+        assert!(n.aot_steps + n.jit_steps > 1_000_000, "{n:?}");
+        assert_eq!(n.aot_calls > 0, mode != Backend::Jit);
+        assert_eq!(out.jit_steps, n.jit_steps);
+        assert!(out.report().contains("Native AOT"));
+    }
 }

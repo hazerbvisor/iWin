@@ -30,7 +30,7 @@ fn main() -> ExitCode {
 fn cli() -> Result<u32, String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let usage =
-        "usage: winpad arm64-compile-report | winpad dvrt-selftest | winpad run|aot|block|jit FILE.exe [FRAME.bgra] | winpad link|link-aot|link-block|link-jit FILE.exe [SCHEMA] | winpad inventory|inventory-needs|inventory-eager|inventory-needs-eager FILE.exe [SCHEMA] | winpad input-demo|input-demo-aot|input-demo-block|input-demo-jit A|B X Y [FRAME.bgra] | winpad inspect FILE.exe | winpad media FILE | winpad iso-extents ISO | winpad unwrap ISO OUTPUT";
+        "usage: winpad arm64-compile-report | winpad dvrt-selftest | winpad run|aot|block|jit|hybrid FILE.exe [FRAME.bgra] | winpad link|link-aot|link-block|link-jit|link-hybrid FILE.exe [SCHEMA] | winpad inventory|inventory-needs|inventory-eager|inventory-needs-eager FILE.exe [SCHEMA] | winpad input-demo|input-demo-aot|input-demo-block|input-demo-jit A|B X Y [FRAME.bgra] | winpad inspect FILE.exe | winpad media FILE | winpad iso-extents ISO | winpad unwrap ISO OUTPUT";
     if args
         .first()
         .is_some_and(|arg| arg == "arm64-compile-report")
@@ -114,6 +114,7 @@ fn cli() -> Result<u32, String> {
             | "link-aot"
             | "link-block"
             | "link-jit"
+            | "link-hybrid"
             | "inventory"
             | "inventory-needs"
             | "inventory-eager"
@@ -167,6 +168,7 @@ fn cli() -> Result<u32, String> {
             let backend = match cmd {
                 "link-aot" => winpad::Backend::Aot,
                 "link-block" => winpad::Backend::Block,
+                "link-hybrid" => winpad::Backend::Hybrid,
                 "link-jit" => winpad::Backend::Jit,
                 _ => winpad::Backend::Interpreter,
             };
@@ -208,10 +210,11 @@ fn cli() -> Result<u32, String> {
             }
             Ok(0)
         }
-        Some(mode @ ("run" | "aot" | "block" | "jit")) => {
+        Some(mode @ ("run" | "aot" | "block" | "jit" | "hybrid")) => {
             let backend = match mode {
                 "aot" => winpad::Backend::Aot,
                 "block" => winpad::Backend::Block,
+                "hybrid" => winpad::Backend::Hybrid,
                 "jit" => winpad::Backend::Jit,
                 _ => winpad::Backend::Interpreter,
             };

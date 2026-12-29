@@ -47,7 +47,7 @@ fn two_dlls_real_guest_calls_and_aot_parity() {
         (b.exit, b.steps, b.calls, b.output)
     );
 }
-#[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(native_jit)]
 #[test]
 fn linked_jit_parity() {
     let a = full(Backend::Interpreter);
@@ -148,4 +148,30 @@ fn compiled_dlls_must_match_bundled_bytes() {
             .is_err()
         );
     }
+}
+
+#[cfg(native_jit)]
+#[test]
+fn hybrid_runs_known_client_and_new_guest_dll_in_one_process() {
+    let schema = Schema::parse(SCHEMA).unwrap();
+    let result = run_linked_with(
+        CLIENT,
+        "client.exe",
+        Some(&schema),
+        Backend::Hybrid,
+        |name| {
+            let mut bytes = file(name)?;
+            if name == "wp-core.dll" {
+                bytes[7] ^= 1
+            }
+            Ok(bytes)
+        },
+    )
+    .unwrap();
+    let expected = full(Backend::Interpreter);
+    assert_eq!(result.output, expected.output);
+    assert_eq!(result.steps, expected.steps);
+    assert_eq!(result.calls, expected.calls);
+    assert_eq!(result.exit, expected.exit);
+    assert!(result.native.aot_calls > 0 && result.native.jit_calls > 0);
 }

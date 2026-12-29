@@ -12,10 +12,10 @@ pub struct Cpu {
     q: [[u8; 16]; 32],
     pub sp: u64,
     pub pc: u64,
-    n: bool,
-    z: bool,
-    c: bool,
-    v: bool,
+    pub(crate) n: bool,
+    pub(crate) z: bool,
+    pub(crate) c: bool,
+    pub(crate) v: bool,
 }
 pub enum Event {
     Quantum,
@@ -215,7 +215,7 @@ impl Cpu {
                 if rd == 31 && (op >> 29) & 3 != 3 {
                     return Err(unsupported());
                 }
-                logical_immediate(op, width)?
+                crate::ir::logical_immediate(op, width)?
             } else {
                 shifted(b, op, width)?
             };
@@ -365,27 +365,6 @@ fn shifted(value: u64, op: u32, width: u32) -> Res<u64> {
         }
         _ => return Err("unsupported shift".into()),
     })
-}
-
-// Decode a repeated run of rotated ones (N:immr:imms).
-fn logical_immediate(op: u32, width: u32) -> Res<u64> {
-    let s = (op >> 10) & 63;
-    let tag = (((op >> 22) & 1) << 6) | (!s & 63);
-    if tag < 2 {
-        return Err("reserved bitmask".into());
-    }
-    let elem = 1 << (31 - tag.leading_zeros());
-    let ones = (s & (elem - 1)) + 1;
-    if elem > width || ones == elem {
-        return Err("invalid bitmask".into());
-    }
-    let mut result = (1u64 << ones) - 1;
-    let mut step = elem;
-    while step < 64 {
-        result |= result << step;
-        step *= 2
-    }
-    Ok(result.rotate_right((op >> 16) & (elem - 1)))
 }
 
 #[cfg(test)]

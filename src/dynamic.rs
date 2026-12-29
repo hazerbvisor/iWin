@@ -290,8 +290,8 @@ impl<'m, 'a, F: FnMut(&str) -> Res<Vec<u8>>> Transaction<'m, 'a, F> {
             self.virtual_loaded.insert(name.to_owned());
             return Ok(handle);
         }
-        if self.owner.backend != Backend::Interpreter {
-            return Err("dynamic guest module loading requires interpreter mode".into());
+        if !matches!(self.owner.backend, Backend::Interpreter | Backend::Hybrid) {
+            return Err("dynamic guest module loading requires interpreter or hybrid mode".into());
         }
         if self.owner.loaded.len() + self.pending.len() >= MAX_MODULES {
             return Err("dynamic guest DLL count limit reached".into());

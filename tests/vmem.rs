@@ -100,7 +100,7 @@ fn virtual_memory_aot_parity() {
     compiled(Backend::Aot);
 }
 
-#[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(native_jit)]
 #[test]
 fn virtual_memory_jit_parity() {
     compiled(Backend::Jit);
@@ -133,7 +133,7 @@ fn shared_guest_allocation_and_live_exit_accounting_are_process_local() {
     assert_eq!(a.calls, b.calls);
     assert_eq!(a.steps, b.steps);
     assert_eq!(a.virtual_memory, b.virtual_memory);
-    #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(native_jit)]
     {
         let c = run_with(SHARED, Backend::Jit).unwrap();
         assert_eq!(a.output, c.output);

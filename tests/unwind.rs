@@ -22,14 +22,14 @@ fn canonical_original_frames_capture_actual_return_addresses() {
     assert_eq!(a.steps, b.steps);
     assert_eq!(a.calls, b.calls);
     assert_eq!(a.output, b.output);
-    #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(native_jit)]
     {
         let c = run_with(ROOT, Backend::Jit).unwrap();
         assert_eq!(a.exit, c.exit);
         assert_eq!(a.steps, c.steps);
         assert_eq!(a.calls, c.calls);
         assert_eq!(a.output, c.output);
-        assert_eq!(c.jit_steps, 9);
+        assert_eq!((c.native.jit_calls, c.jit_steps), (42, 97));
     }
 }
 
@@ -150,13 +150,13 @@ fn actual_original_full_xdata_record_and_mixed_packed_frames() {
     assert_eq!(a.exit, b.exit);
     assert_eq!(a.steps, b.steps);
     assert_eq!(a.calls, b.calls);
-    #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(native_jit)]
     {
         let c = run_with(FULL, Backend::Jit).unwrap();
         assert_eq!(a.exit, c.exit);
         assert_eq!(a.steps, c.steps);
         assert_eq!(a.calls, c.calls);
-        assert_eq!(c.jit_steps, 9);
+        assert_eq!((c.native.jit_calls, c.jit_steps), (43, 98));
     }
 }
 

@@ -41,9 +41,30 @@ The last argument to `run` is optional. It saves a new 320 × 200, top-down BGRA
 
 See [iPad build and UI tests](ios/README.md), [media setup](docs/media.md), [metadata inspection](docs/inspection.md), [runtime design](docs/runtime.md) and [current evidence](STATUS.md).
 
+## Native execution
+
+The default build includes native AOT for known programs. Cargo generates the functions before Xcode links and signs the app. Codemagic continues to export an unsigned IPA that requires legitimate signing. The iPad app reports JIT unavailable and uses the interpreter for imported files.
+
+On Linux x86-64 or ARM64 hosts authorized to run native dynamic code, install libLLVM-19 and explicitly enable the feature. The following commands compare the same Windows ARM64 program across modes.
+
+```sh
+cargo test --locked --offline --release --features llvm-jit
+cargo build --locked --offline --release --features llvm-jit
+target/release/winpad aot fixtures/draw.exe
+target/release/winpad jit fixtures/draw.exe
+target/release/winpad hybrid fixtures/draw.exe
+target/release/winpad link-hybrid fixtures/modules/client.exe fixtures/sample.apiset
+target/release/winpad link-hybrid fixtures/delay/delay-client.exe
+cargo run --locked --offline --release --features llvm-jit --example bench -- 9
+```
+
+Use `hybrid` or `link-hybrid` for supported, trusted PE inputs beyond the bundled manifest. They prefer existing AOT blocks and compile new eligible blocks on first use. The separate `jit` and `link-jit` comparison modes retain the exact bundled fixture checks. The portable `block` mode interprets predecoded instructions. See [runtime design](docs/runtime.md) for isolation, limits and counter definitions.
+
+The benchmark checks outputs against the interpreter and reports median full launch time, including compilation and teardown. Cache reuse occurs within each launch. Run without the feature to measure the interpreter and AOT alone.
+
 ## Verify
 
-With Swift 6 and Rust installed, run `scripts/verify.sh`. This tests the CLI and the same Swift file reader and Rust C interfaces used by the app. The iPad UI itself needs Xcode. On Linux x86-64 with libLLVM-19, `scripts/verify.sh --llvm-jit` also checks a partial host JIT. To see its exact arithmetic count, use `cargo run --locked --offline --features llvm-jit -- jit fixtures/draw.exe`. The iPad target excludes this backend. The portable block dispatcher works without native JIT and is limited to the same exact original bundled samples as AOT. It groups up to 16 predecoded instructions while preserving each guest instruction's fuel, permissions and scheduler accounting. Use `cargo run --locked --offline -- block fixtures/draw.exe` to run a sample and view actual block dispatch, guest instruction and longest-slice counts. This is a block interpreter, not native JIT.
+With Swift 6 and Rust installed, run `scripts/verify.sh` to test the CLI, Swift file reader and Rust C interfaces. Add `--llvm-jit` on supported Linux hosts to include native JIT tests. The iPad UI itself needs Xcode.
 
 To rebuild the test programs, put Clang, llvm-dlltool and lld-link 19.1.7 on PATH, run `scripts/fixtures.sh`, `scripts/modules.sh`, `scripts/attach-fixtures.sh`, `scripts/tls-fixtures.sh`, `scripts/tls-lifecycle-fixtures.sh`, `scripts/sync-fixtures.sh`, `scripts/vmem-fixtures.sh`, `scripts/delay-fixtures.sh`, `scripts/bound-fixtures.sh`, and `python3 scripts/apiset.py`, then check `sha256sum -c fixtures/SHA256SUMS`. The script builds import libraries from the declarations in this repository and links without a CRT. Different compiler versions can change the machine code. Rebuild the Rust library after changing any fixture.
 
@@ -51,7 +72,7 @@ To rebuild the test programs, put Clang, llvm-dlltool and lld-link 19.1.7 on PAT
 
 Use a legally obtained image from [Microsoft's Arm64 download page](https://www.microsoft.com/en-us/software-download/windows11arm64). WinPad accepts a direct Microsoft ISO link or a Files import and checks against the SHA-256 you supply. The experimental app now offers an optional bounded four-connection range downloader with validated resume and sequential fallback. Offline Swift 6.0.3 host HTTP fixtures passed, including cancellation and whole-image checksum preservation; Xcode and physical-device verification remain pending. Inspection is separate from execution. The host command `cargo run -- media /path/to/Windows.iso` inspects the file directly and does not verify its SHA-256. The optional POSIX [selected-file importer](docs/container.md) uses wimlib to stage and hash requested files without mounting the archive. This is host tooling, not an on-device installer; it does not activate Windows.
 
-The linked fixture also runs through the native iPad app’s **Run linked DLLs** button (interpreter, bundled build-time AOT and portable blocks). To try the Linux x86-64 hybrid JIT with LLVM 19, run `cargo run --locked --offline --features llvm-jit -- link-jit fixtures/modules/client.exe fixtures/sample.apiset`. Ordinary imported files are not admitted to the AOT, block or host JIT backends. See [API-set support](docs/apiset.md) for limits.
+The linked fixture also runs through the native iPad app’s **Run linked DLLs** button (interpreter, bundled build-time AOT and portable blocks). See [API-set support](docs/apiset.md) for limits.
 
 For user-provided modules, [dependency inventory](docs/inventory.md) traces real PE imports and reports unprovided symbols/modules without executing them. A complete inventory does not imply the code can run.
 

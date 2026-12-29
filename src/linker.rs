@@ -128,7 +128,8 @@ impl<F: FnMut(&str) -> Res<Vec<u8>>> Linker<'_, F> {
 
 /// Resolve only the supplied, simple-name guest modules. The caller supplies the
 /// file store; input cannot select a host loader or executable page. Ordinary
-/// ARM64 instructions are interpreted; optional compiled modes are restricted to original bundled images.
+/// ARM64 instructions use the interpreter here. Explicit hybrid launches via
+/// run_linked_with may compile validated guest code on supported Linux hosts.
 pub fn run_linked<F: FnMut(&str) -> Res<Vec<u8>>>(
     bytes: &[u8],
     executable_name: &str,

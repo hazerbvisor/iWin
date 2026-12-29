@@ -81,11 +81,11 @@ The runtime does not implement full Windows DLL search paths, default
 MSVC helper exception/hook semantics, trusted nonzero bound addresses,
 nonzero timestamps or unload delay tables, explicit unloading/refcount lifecycle, dynamic DllMain/TLS
 initialization, dynamic loading while an initializer is active, concurrent
-or noninitial-thread dynamic loader use, or arbitrary runtime AOT/JIT
-module admission. Modules remain pinned for this process run. Virtual
+or noninitial-thread dynamic loader use. Modules remain pinned for this process run. Virtual
 service module handles expose only explicitly implemented WinPad APIs.
-New guest DLL admission is interpreter-only; existing approved AOT and
-Linux hybrid JIT fixtures retain their strict exact-image manifest.
+The interpreter and opt-in Linux `link-hybrid` mode allow bounded dynamic
+guest DLL loading. The exact-image AOT, portable block and `link-jit`
+comparison modes retain their manifest checks.
 No load configuration, guard, CHPE/ARM64X, exception/unwind or protected
 read-only IAT execution checks were removed. The actual Microsoft
 Explorer process is not ready.

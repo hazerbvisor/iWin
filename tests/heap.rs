@@ -60,7 +60,7 @@ fn parity(mode: Backend) {
 fn heap_aot_parity() {
     parity(Backend::Aot);
 }
-#[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(native_jit)]
 #[test]
 fn heap_jit_parity() {
     parity(Backend::Jit);
@@ -83,7 +83,7 @@ fn retained_heap_stats_do_not_carry_into_new_processes() {
     assert_eq!(a.calls, b.calls);
     assert_eq!(a.steps, b.steps);
     assert_eq!(a.heap, b.heap);
-    #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(native_jit)]
     {
         let c = run_with(RETAINED, Backend::Jit).unwrap();
         assert_eq!(a.output, c.output);

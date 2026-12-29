@@ -42,7 +42,7 @@ fn tls_storage_and_callback_order() {
     let result = execute(ROOT, Some(0x230000), 500).unwrap();
     equal(&run_with(ROOT, Backend::Interpreter).unwrap(), &result);
 }
-#[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(native_jit)]
 #[test]
 fn jit_tls_callback_parity() {
     compiled(Backend::Jit);

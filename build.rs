@@ -1,5 +1,9 @@
 //! Only these first-party samples are translated, at Cargo build time.
 //! No guest code is executed by the build script.
+#[path = "src/aot.rs"]
+mod aot;
+#[path = "src/compiler.rs"]
+mod compiler;
 #[allow(dead_code)]
 #[path = "src/dvrt.rs"]
 mod dvrt;
@@ -18,7 +22,25 @@ fn main() {
     println!("cargo:rerun-if-changed=src/pe.rs");
     println!("cargo:rerun-if-changed=src/dvrt.rs");
     println!("cargo:rerun-if-changed=src/unwind.rs");
-    let mut src = String::from("fn compiled(id:usize,rva:u64)->Res<Instruction>{match (id,rva){\n");
+    println!("cargo:rerun-if-changed=src/compiler.rs");
+    println!("cargo:rerun-if-changed=src/aot.rs");
+    println!("cargo:rustc-check-cfg=cfg(native_jit)");
+    if env::var_os("CARGO_FEATURE_LLVM_JIT").is_some()
+        && env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux"
+        && matches!(
+            env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str(),
+            "x86_64" | "aarch64"
+        )
+    {
+        println!("cargo:rustc-cfg=native_jit");
+    }
+    let mut src = String::new();
+    let mut cases = String::from("#[cfg(test)] static CASES:&[(usize,u64)]=&[");
+    let mut sections =
+        String::from("fn compiled(id:usize,rva:u64)->Res<Instruction>{ match (id,rva){\n");
+    let mut entries = String::from(
+        "fn prebuilt(id:usize,rva:u64)->Option<(usize,fn(&mut Cpu))>{match (id,rva){\n",
+    );
     let mut lookup = String::from("fn identify(bytes:&[u8])->Res<usize>{\n");
     for (id, name) in [
         "hello.exe",
@@ -74,18 +96,57 @@ fn main() {
                 .imports
                 .iter()
                 .all(|i| i.iat + 8 <= s.rva || i.iat >= s.rva + s.size));
-            for (index, chunk) in image.bytes[s.rva..s.rva + s.size]
+            let code: Vec<_> = image.bytes[s.rva..s.rva + s.size]
                 .chunks_exact(4)
-                .enumerate()
-            {
-                let rva = (s.rva + index * 4) as u64;
-                let insn = ir::decode(u32::from_le_bytes(chunk.try_into().unwrap()));
-                // Typed integer fields and enum variants only. The PE supplies no source text.
-                writeln!(src, "({id},{rva})=>Ok({insn:?}),").unwrap();
+                .map(|chunk| ir::decode(u32::from_le_bytes(chunk.try_into().unwrap())))
+                .collect();
+            // Only numeric fields and fixed enum names enter generated source.
+            let table = format!("CODE_{id}_{}", s.rva);
+            writeln!(src, "static {table}:&[Instruction]=&{code:?};").unwrap();
+            writeln!(
+                sections,
+                "({id},{}..={}) if rva%4==0=>Ok({table}[((rva-{})/4) as usize]),",
+                s.rva,
+                s.rva + s.size - 1,
+                s.rva
+            )
+            .unwrap();
+            // Loop headers can lie inside a fall-through run. Emit an
+            // additional entry there without shortening the straight path.
+            let mut targets = vec![false; code.len()];
+            for (idx, &i) in code.iter().enumerate() {
+                if let Some(delta) = compiler::displacement(i) {
+                    let dest = (idx as u64 * 4).wrapping_add(delta) / 4;
+                    if dest < code.len() as u64 {
+                        targets[dest as usize] = true
+                    }
+                }
+            }
+            let mut next = 0;
+            for (at, target) in targets.into_iter().enumerate() {
+                if at != next && !target {
+                    continue;
+                }
+                let plan = compiler::Plan::lower(&code[at..]);
+                if plan.len > 0 {
+                    let rva = s.rva + 4 * at;
+                    let name = format!("aot_{id}_{rva}");
+                    writeln!(cases, "({id},{rva}),").unwrap();
+                    aot::emit(&mut src, &plan, &name);
+                    writeln!(entries, "({id},{rva})=>Some(({},{})),", plan.len, name).unwrap();
+                }
+                if at == next {
+                    next += plan.len.max(1)
+                }
             }
         }
     }
-    src.push_str("_=>Err(format!(\"no precompiled instruction at RVA {:#x}\",rva)),}}\n");
+    sections.push_str("_=>Err(format!(\"no precompiled instruction at RVA {:#x}\",rva)),}}\n");
+    entries.push_str("_=>None,}}\n");
+    cases.push_str("];\n");
+    src.push_str(&cases);
+    src.push_str(&sections);
+    src.push_str(&entries);
     lookup.push_str("Err(\"Compiled mode requires an exact bundled WinPad sample\".into())}\n");
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("aot.rs"),

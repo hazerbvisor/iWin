@@ -15,13 +15,15 @@ pub mod inventory;
 mod linker;
 pub use linker::{run_linked, run_linked_with};
 mod backend;
-pub use backend::{Backend, BlockStats};
+pub use backend::{Backend, BlockStats, NativeStats};
 mod bridge;
+#[cfg(native_jit)]
+mod compiler;
 mod cpu;
 mod heap;
 mod heap_api;
 mod ir;
-#[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(native_jit)]
 mod jit;
 pub mod media;
 mod memory;
@@ -73,7 +75,11 @@ struct PendingWait {
 #[derive(Debug)]
 pub struct Outcome {
     pub backend: Backend,
+    /// Guest instructions completed by native JIT calls.
     pub jit_steps: u64,
+    pub native: NativeStats,
+    /// From process startup through guest exit, including JIT compilation.
+    pub elapsed: Duration,
     pub blocks: BlockStats,
     pub exit: u32,
     pub steps: u64,
@@ -91,20 +97,27 @@ impl Outcome {
     pub fn report(&self) -> String {
         let mode = match self.backend {
             Backend::Interpreter => "Interpreter",
-            Backend::Jit => "Hybrid JIT",
+            Backend::Jit => "LLVM JIT",
+            Backend::Hybrid => "Hybrid AOT + JIT",
             Backend::Aot => "AOT",
             Backend::Block => "Portable blocks",
         };
         let mut s = format!(
-            "Exit code {}\n{} {} steps, {} thread(s)\n",
+            "Exit code {}\n{} {} steps, {} thread(s)",
             self.exit, self.steps, mode, self.threads
         );
-        if self.backend == Backend::Jit {
+        if matches!(self.backend, Backend::Aot | Backend::Jit | Backend::Hybrid) {
+            // Keep the existing two-line Swift report header.
+            let n = self.native;
             s.push_str(&format!(
-                "LLVM JIT arithmetic steps {} (other steps interpreted)\n",
-                self.jit_steps
-            ))
+                concat!(" | Native AOT {} calls / {} instructions, JIT {} calls / {} instructions, ",
+                        "{} interpreted, cache {} hits / {} misses, {} JIT compilations ({:.3} ms), runtime {:.3} ms"),
+                n.aot_calls, n.aot_steps, n.jit_calls, n.jit_steps, n.interpreted,
+                n.cache_hits, n.cache_misses, n.compilations,
+                n.compile_time.as_secs_f64()*1000., self.elapsed.as_secs_f64()*1000.
+            ));
         }
+        s.push('\n');
         if self.backend == Backend::Block {
             s.push_str(&format!(
                 "Portable block dispatches {}, guest instructions {}, longest slice {} (no native JIT)\n",
@@ -441,6 +454,7 @@ fn drive<F: FnMut(&str) -> Res<Vec<u8>>>(
     mut runtime: dynamic::RuntimeModules<'_, F>,
     window: window::Window,
 ) -> Res<Outcome> {
+    let started = Instant::now();
     runtime.note_traps(&imports);
     // Command line comes from validated guest identity, never the host
     // executable path or environment. It is immutable throughout this run.
@@ -835,7 +849,9 @@ fn drive<F: FnMut(&str) -> Res<Vec<u8>>>(
     };
     Ok(Outcome {
         backend,
-        jit_steps: engine.jit_steps(),
+        jit_steps: engine.native_stats().jit_steps,
+        native: engine.native_stats(),
+        elapsed: started.elapsed(),
         blocks: engine.block_stats(),
         exit,
         steps: fuel.min(FUEL) - remaining,

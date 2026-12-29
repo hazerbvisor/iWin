@@ -1,4 +1,6 @@
 //! Shared instruction IR used by the in-memory decoder and Cargo AOT generator.
+pub const MAX_BLOCK_WORDS: usize = 16;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     Nop,
@@ -81,6 +83,27 @@ pub fn decode(op: u32) -> Instruction {
             32
         },
     }
+}
+
+// Decode a repeated run of rotated ones (N:immr:imms).
+pub fn logical_immediate(op: u32, width: u32) -> Result<u64, String> {
+    let s = (op >> 10) & 63;
+    let tag = (((op >> 22) & 1) << 6) | (!s & 63);
+    if tag < 2 {
+        return Err("reserved bitmask".into());
+    }
+    let elem = 1 << (31 - tag.leading_zeros());
+    let ones = (s & (elem - 1)) + 1;
+    if elem > width || ones == elem {
+        return Err("invalid bitmask".into());
+    }
+    let mut result = (1u64 << ones) - 1;
+    let mut step = elem;
+    while step < 64 {
+        result |= result << step;
+        step *= 2
+    }
+    Ok(result.rotate_right((op >> 16) & (elem - 1)))
 }
 
 #[cfg(test)]

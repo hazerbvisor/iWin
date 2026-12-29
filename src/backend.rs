@@ -1,5 +1,4 @@
-//! All modes share the CPU's per-instruction checks. Portable blocks batch a
-//! bounded group of predecoded instructions, never allocating executable memory.
+//! Shared block dispatcher for native spans and checked portable execution.
 use crate::{
     cpu::{Cpu, Event},
     ir::{decode, Instruction, Op::*},
@@ -17,9 +16,14 @@ pub enum Backend {
     Aot,
     Block,
     Jit,
+    /// Prefer built-in AOT spans and compile misses on authorized hosts.
+    Hybrid,
 }
 
-const MAX_BLOCK_WORDS: usize = 16;
+use crate::ir::MAX_BLOCK_WORDS;
+const MAX_CACHE_ENTRIES: usize = 8192;
+#[cfg(native_jit)]
+const MAX_JIT_BLOCKS: u64 = 512;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlockStats {
@@ -58,6 +62,34 @@ struct Admission {
     end: u64,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct NativeStats {
+    pub aot_calls: u64,
+    pub aot_steps: u64,
+    pub jit_calls: u64,
+    pub jit_steps: u64,
+    /// Successful CPU fallback instructions in a native mode.
+    pub interpreted: u64,
+    /// Includes cached fallbacks. Native calls are counted separately.
+    pub cache_hits: u64,
+    pub cache_misses: u64,
+    pub compilations: u64,
+    pub compile_time: std::time::Duration,
+}
+
+enum Code {
+    Fallback,
+    Aot(fn(&mut Cpu)),
+    #[cfg(native_jit)]
+    Jit(usize),
+}
+struct NativeBlock {
+    pc: u64,
+    first: Instruction,
+    code: Code,
+    bytes: Vec<u8>,
+}
+
 pub struct Engine {
     mode: Backend,
     linked: bool,
@@ -65,16 +97,22 @@ pub struct Engine {
     admitted: Vec<Admission>,
     blocks: BTreeMap<u64, Vec<Instruction>>,
     block_stats: BlockStats,
-    #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
-    words: std::collections::BTreeSet<u32>,
-    #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+    stats: NativeStats,
+    hot: Vec<usize>,
+    entries: Vec<NativeBlock>,
+    by_pc: BTreeMap<u64, usize>,
+    #[cfg(native_jit)]
     jit: Option<crate::jit::Jit>,
     cache: Vec<Option<(u64, Instruction)>>,
 }
 impl Engine {
     pub fn new(mode: Backend, bytes: &[u8], image: &Image) -> Res<Self> {
         let mut engine = Self::start(mode, false)?;
-        if mode != Backend::Interpreter {
+        if mode == Backend::Hybrid {
+            if let Ok(id) = identify(bytes) {
+                engine.admit(id, image)?
+            }
+        } else if mode != Backend::Interpreter {
             let id = identify(bytes)?;
             if !matches!(id, 0..=2 | 11 | 13 | 15 | 17 | 19..=27 | 29..=32) {
                 return Err(
@@ -89,7 +127,11 @@ impl Engine {
 
     pub fn new_linked(mode: Backend, bytes: &[u8], image: &Image) -> Res<Self> {
         let mut engine = Self::start(mode, true)?;
-        if mode != Backend::Interpreter {
+        if mode == Backend::Hybrid {
+            if let Ok(id) = identify(bytes) {
+                engine.admit(id, image)?
+            }
+        } else if mode != Backend::Interpreter {
             let id = identify(bytes)?;
             if linked_dependencies(id).is_none() {
                 return Err("compiled linked mode requires the exact bundled client".into());
@@ -100,8 +142,8 @@ impl Engine {
     }
 
     fn start(mode: Backend, linked: bool) -> Res<Self> {
-        #[cfg(not(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64")))]
-        if mode == Backend::Jit {
+        #[cfg(not(native_jit))]
+        if matches!(mode, Backend::Jit | Backend::Hybrid) {
             return Err("JIT unavailable: no authorized backend configured".into());
         }
         Ok(Self {
@@ -111,9 +153,15 @@ impl Engine {
             admitted: Vec::new(),
             blocks: BTreeMap::new(),
             block_stats: BlockStats::default(),
-            #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
-            words: Default::default(),
-            #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+            stats: NativeStats::default(),
+            hot: if matches!(mode, Backend::Aot | Backend::Jit | Backend::Hybrid) {
+                vec![usize::MAX; 1024]
+            } else {
+                Vec::new()
+            },
+            entries: Vec::new(),
+            by_pc: BTreeMap::new(),
+            #[cfg(native_jit)]
             jit: None,
             cache: if mode == Backend::Interpreter {
                 vec![None; 4096]
@@ -129,6 +177,12 @@ impl Engine {
         }
         if self.mode == Backend::Interpreter {
             return Ok(());
+        }
+        if self.mode == Backend::Hybrid {
+            return match identify(bytes) {
+                Ok(id) => self.admit(id, image),
+                Err(_) => Ok(()),
+            };
         }
         let id = identify(bytes)?;
         if !linked_dependencies(self.admitted[0].id).is_some_and(|ids| ids.contains(&id)) {
@@ -177,10 +231,6 @@ impl Engine {
                         start = image.base + (s.rva + 4 * (index + 1)) as u64;
                     }
                 }
-                #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
-                if self.mode == Backend::Jit {
-                    self.words.insert(word);
-                }
             }
             if !group.is_empty() {
                 blocks.insert(start, group);
@@ -199,7 +249,7 @@ impl Engine {
         if self.ready {
             return Err("engine already initialized".into());
         }
-        if self.mode != Backend::Interpreter && self.linked {
+        if !matches!(self.mode, Backend::Interpreter | Backend::Hybrid) && self.linked {
             let required =
                 linked_dependencies(self.admitted[0].id).ok_or("invalid compiled root image")?;
             if self.admitted.len() != required.len() + 1
@@ -211,10 +261,6 @@ impl Engine {
                     "compiled linked mode requires the complete bundled fixture set".into(),
                 );
             }
-        }
-        #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
-        if self.mode == Backend::Jit {
-            self.jit = Some(crate::jit::Jit::new(std::mem::take(&mut self.words))?);
         }
         self.ready = true;
         Ok(())
@@ -233,22 +279,7 @@ impl Engine {
             return Ok(());
         }
         if self.mode != Backend::Interpreter {
-            let image = self
-                .admitted
-                .iter()
-                .find(|a| a.base <= cpu.pc && cpu.pc < a.end)
-                .ok_or("PC outside compiled sample images")?;
-            let instruction = compiled(image.id, cpu.pc - image.base)?;
-            if mem.fetch(cpu.pc)? != instruction.raw {
-                return Err("fetched code differs from bundled code".into());
-            }
-            #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
-            if let Some(jit) = self.jit.as_mut() {
-                if jit.try_step(cpu, instruction) {
-                    return Ok(());
-                }
-            }
-            return cpu.step(instruction, mem);
+            return self.native_block(cpu, mem, &mut 0, &mut 0);
         }
 
         // Per-image cache. Mapped executable pages are immutable for this run.
@@ -287,12 +318,12 @@ impl Engine {
     }
 
     pub(crate) fn uses_blocks(&self) -> bool {
-        self.mode == Backend::Block
+        self.mode != Backend::Interpreter
     }
 
-    /// Execute a suffix of a predecoded block. The caller has already checked
-    /// and charged the first iteration. All additional members use the exact
-    /// same CPU tick function, including return/import handling and fuel.
+    /// The caller has charged the first tick and checked for synthetic
+    /// events. Portable blocks repeat this per instruction. Native spans
+    /// charge only their verified, non-faulting straight-line remainder.
     pub(crate) fn run_block(
         &mut self,
         cpu: &mut Cpu,
@@ -305,6 +336,11 @@ impl Engine {
             return Err(format!(
                 "engine still awaiting linked modules at {entry_pc:#x}"
             ));
+        }
+        if self.mode != Backend::Block {
+            self.native_block(cpu, mem, budget, remaining)
+                .map_err(|e| format!("{e} at {entry_pc:#x}"))?;
+            return Ok(None);
         }
         let (block, offset) =
             Self::block_at(&self.blocks, entry_pc).map_err(|e| format!("{e} at {entry_pc:#x}"))?;
@@ -336,12 +372,143 @@ impl Engine {
         self.block_stats
     }
 
-    pub fn jit_steps(&self) -> u64 {
-        #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
-        if let Some(jit) = &self.jit {
-            return jit.count;
+    fn resolve(&mut self, pc: u64, mem: &Memory) -> Res<NativeBlock> {
+        let image = self.admitted.iter().find(|a| a.base <= pc && pc < a.end);
+        if image.is_none() && self.mode != Backend::Hybrid {
+            return Err("PC outside compiled sample images".into());
         }
-        0
+        let read = |addr: u64| -> Res<Instruction> {
+            let raw = mem.fetch(addr)?;
+            if let Some(image) = image {
+                let i = compiled(image.id, addr - image.base)?;
+                if i.raw != raw {
+                    return Err("fetched code differs from bundled code".into());
+                }
+                Ok(i)
+            } else {
+                Ok(decode(raw))
+            }
+        };
+        let first = read(pc)?;
+        let mut block = NativeBlock {
+            pc,
+            first,
+            code: Code::Fallback,
+            bytes: Vec::new(),
+        };
+        if self.entries.len() >= MAX_CACHE_ENTRIES {
+            return Ok(block);
+        }
+        if self.mode != Backend::Jit {
+            if let Some((len, f)) = image.and_then(|a| prebuilt(a.id, pc - a.base)) {
+                for i in 0..len {
+                    // Don't report a later fault until its instruction is reached.
+                    let Ok(insn) = read(pc + 4 * i as u64) else {
+                        return Ok(block);
+                    };
+                    block.bytes.extend(insn.raw.to_le_bytes());
+                }
+                block.code = Code::Aot(f);
+                return Ok(block);
+            }
+        }
+        #[cfg(native_jit)]
+        if matches!(self.mode, Backend::Jit | Backend::Hybrid)
+            && self.stats.compilations < MAX_JIT_BLOCKS
+        {
+            let mut code = vec![first];
+            while code.len() < MAX_BLOCK_WORDS && !ends_block(*code.last().unwrap()) {
+                let Ok(i) = read(pc + 4 * code.len() as u64) else {
+                    break;
+                };
+                code.push(i);
+            }
+            let plan = crate::compiler::Plan::lower(&code);
+            if plan.len != 0 {
+                let start = std::time::Instant::now();
+                if self.jit.is_none() {
+                    self.jit = Some(crate::jit::Jit::new()?)
+                }
+                let id = self.jit.as_mut().unwrap().compile(&plan)?;
+                self.stats.compile_time += start.elapsed();
+                self.stats.compilations += 1;
+                block.code = Code::Jit(id);
+                for i in &code[..plan.len] {
+                    block.bytes.extend(i.raw.to_le_bytes())
+                }
+            }
+        }
+        Ok(block)
+    }
+
+    /// Per-process PC cache with a direct-mapped front end. The index is
+    /// stable for the lifetime of the engine, including across guest threads.
+    fn native_block(
+        &mut self,
+        cpu: &mut Cpu,
+        mem: &mut Memory,
+        budget: &mut u64,
+        remaining: &mut usize,
+    ) -> Res<()> {
+        let pc = cpu.pc;
+        let slot = (pc as usize >> 2) & 1023;
+        let mut index = self.hot[slot];
+        if self.entries.get(index).is_some_and(|b| b.pc == pc) {
+            self.stats.cache_hits += 1;
+        } else if let Some(&cached) = self.by_pc.get(&pc) {
+            index = cached;
+            self.stats.cache_hits += 1;
+        } else {
+            self.stats.cache_misses += 1;
+            let block = self.resolve(pc, mem)?;
+            if self.entries.len() >= MAX_CACHE_ENTRIES {
+                // Bound the cost of cold code. Existing hot entries stay live.
+                cpu.step(block.first, mem)?;
+                self.stats.interpreted += 1;
+                return Ok(());
+            }
+            index = self.entries.len();
+            self.entries.push(block);
+            self.by_pc.insert(pc, index);
+        }
+        self.hot[slot] = index;
+        let block = &self.entries[index];
+        let len = block.bytes.len() / 4;
+        // The dispatcher has charged one tick. No intermediate PC can
+        // trap: the loader bounds executable images below RETURN, only
+        // the final op can branch, and these spans cannot access memory.
+        if !matches!(block.code, Code::Fallback)
+            && len - 1 <= *remaining
+            && (len - 1) as u64 <= *budget
+            && mem
+                .fetch_bytes(pc, len * 4)
+                .is_ok_and(|live| live == block.bytes)
+        {
+            match block.code {
+                Code::Aot(f) => {
+                    f(cpu);
+                    self.stats.aot_steps += len as u64;
+                    self.stats.aot_calls += 1
+                }
+                #[cfg(native_jit)]
+                Code::Jit(id) => {
+                    self.jit.as_ref().unwrap().run(id, cpu);
+                    self.stats.jit_steps += len as u64;
+                    self.stats.jit_calls += 1
+                }
+                Code::Fallback => unreachable!(),
+            }
+            *remaining -= len - 1;
+            *budget -= (len - 1) as u64;
+        } else {
+            Self::checked_block_step(cpu, mem, block.first)?;
+            self.stats.interpreted += 1;
+        }
+        Ok(())
+    }
+
+    pub fn native_stats(&self) -> NativeStats {
+        self.stats
     }
 }
 
@@ -390,7 +557,7 @@ mod tests {
         check_linked(Backend::Block);
     }
 
-    #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(native_jit)]
     #[test]
     fn linked_jit_exact_set_and_rebased_address() {
         check_linked(Backend::Jit);
@@ -453,7 +620,7 @@ mod tests {
         check_process_attach(Backend::Block);
     }
 
-    #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(native_jit)]
     #[test]
     fn attach_jit_parity_and_no_mixed_fixture_set() {
         check_process_attach(Backend::Jit);
@@ -596,6 +763,103 @@ mod tests {
             );
             assert_eq!(cpu.x, regs);
             assert_eq!(cpu.pc, pc);
+        }
+    }
+
+    #[test]
+    fn every_prebuilt_run_matches_cpu_with_varied_inputs() {
+        let image = pe::load(include_bytes!("../fixtures/hello.exe"), None).unwrap();
+        let mut mem = Memory::new(image);
+        assert!(!CASES.is_empty());
+        #[cfg(native_jit)]
+        let mut jit = crate::jit::Jit::new().unwrap();
+        for &(id, rva) in CASES {
+            let (len, f) = prebuilt(id, rva).unwrap();
+            #[cfg(native_jit)]
+            let function = {
+                let code: Vec<_> = (0..len)
+                    .map(|i| compiled(id, rva + i as u64 * 4).unwrap())
+                    .collect();
+                let plan = crate::compiler::Plan::lower(&code);
+                assert_eq!(plan.len, len);
+                jit.compile(&plan).unwrap()
+            };
+            for seed in 0u64..16 {
+                let init = || {
+                    let mut cpu = Cpu::default();
+                    cpu.x = std::array::from_fn(|i| match seed {
+                        0 => 0,
+                        1 => u64::MAX,
+                        2 => 1 << 63,
+                        3 => 0x7fffffff,
+                        _ => 0x9e3779b97f4a7c15u64.wrapping_mul(seed + i as u64),
+                    });
+                    cpu.sp = 0x13000;
+                    cpu.pc = 0x14000_0000 + rva;
+                    cpu.n = seed & 8 != 0;
+                    cpu.z = seed & 4 != 0;
+                    cpu.c = seed & 2 != 0;
+                    cpu.v = seed & 1 != 0;
+                    cpu
+                };
+                let mut expected = init();
+                let mut actual = init();
+                for i in 0..len {
+                    expected
+                        .step(compiled(id, rva + i as u64 * 4).unwrap(), &mut mem)
+                        .unwrap();
+                }
+                f(&mut actual);
+                let state = |c: &Cpu| (c.x, c.sp, c.pc, c.n, c.z, c.c, c.v);
+                assert_eq!(
+                    state(&actual),
+                    state(&expected),
+                    "image {id}, RVA {rva:#x}, seed {seed}"
+                );
+                #[cfg(native_jit)]
+                {
+                    let mut dynamic = init();
+                    jit.run(function, &mut dynamic);
+                    assert_eq!(
+                        state(&dynamic),
+                        state(&expected),
+                        "JIT image {id}, RVA {rva:#x}, seed {seed}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_budget_and_quantum_never_overrun() {
+        let hello = include_bytes!("../fixtures/hello.exe");
+        for mode in [
+            Backend::Aot,
+            #[cfg(native_jit)]
+            Backend::Jit,
+        ] {
+            let image = pe::load(hello, None).unwrap();
+            let mut engine = Engine::new(mode, hello, &image).unwrap();
+            let start = image.entry + 4;
+            let mut mem = Memory::new(image);
+            let mut cpu = Cpu::new(&mut mem, 0, start, 41).unwrap();
+            assert_eq!(
+                cpu.run(&mut mem, &mut 1, &mut engine).err().unwrap(),
+                "instruction budget exhausted"
+            );
+            assert_eq!(cpu.pc, start + 4);
+            cpu.pc = start;
+            let mut budget = 8;
+            engine
+                .run_block(&mut cpu, &mut mem, &mut budget, &mut 0)
+                .unwrap();
+            assert_eq!((cpu.pc, budget), (start + 4, 8));
+            let stats = engine.native_stats();
+            assert_eq!(
+                (stats.interpreted, stats.aot_calls, stats.jit_calls),
+                (2, 0, 0)
+            );
+            assert_eq!(stats.cache_hits, 1);
         }
     }
 }

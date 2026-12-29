@@ -1,31 +1,57 @@
-//! Compare observable results of the portable block dispatcher against the
+//! Compare observable results of portable and native block dispatch against the
 //! interpreter for all exact bundled standalone and linked fixture sets.
 use std::process::Command;
 use winpad::{apiset::Schema, run_input_sample, run_linked_with, run_with, Backend, Outcome};
 
-fn equal(name: &str, a: Outcome, b: Outcome) {
-    assert_eq!(b.backend, Backend::Block, "{name}");
-    assert_eq!(a.exit, b.exit, "{name}");
-    assert_eq!(a.steps, b.steps, "{name}");
-    assert_eq!(a.threads, b.threads, "{name}");
-    assert_eq!(a.calls, b.calls, "{name}");
-    assert_eq!(a.output, b.output, "{name}");
-    assert_eq!(a.frame, b.frame, "{name}");
-    assert_eq!(a.virtual_memory, b.virtual_memory, "{name}");
-    assert_eq!(a.heap, b.heap, "{name}");
-    assert_eq!(b.jit_steps, 0, "{name}");
-    assert_eq!(a.blocks, Default::default(), "{name}");
-    assert!(b.blocks.instructions <= b.steps, "{name}");
-    assert!(
-        b.blocks.dispatches < b.blocks.instructions,
-        "{name}: {:?}",
-        b.blocks
-    );
-    assert!(
-        (2..=16).contains(&b.blocks.max_slice),
-        "{name}: {:?}",
-        b.blocks
-    );
+const MODES: &[Backend] = &[
+    Backend::Block,
+    Backend::Aot,
+    #[cfg(native_jit)]
+    Backend::Jit,
+    #[cfg(native_jit)]
+    Backend::Hybrid,
+];
+
+fn compare(name: &str, run: impl Fn(Backend) -> Result<Outcome, String>) {
+    let a = run(Backend::Interpreter).unwrap();
+    for &mode in MODES {
+        let b = run(mode).unwrap_or_else(|e| panic!("{name} {mode:?}: {e}"));
+        assert_eq!(b.backend, mode, "{name}");
+        assert_eq!(a.exit, b.exit, "{name}");
+        assert_eq!(a.steps, b.steps, "{name}");
+        assert_eq!(a.threads, b.threads, "{name}");
+        assert_eq!(a.calls, b.calls, "{name}");
+        assert_eq!(a.output, b.output, "{name}");
+        assert_eq!(a.frame, b.frame, "{name}");
+        assert_eq!(a.virtual_memory, b.virtual_memory, "{name}");
+        assert_eq!(a.heap, b.heap, "{name}");
+        if mode != Backend::Block {
+            let n = b.native;
+            assert!(n.aot_steps + n.jit_steps > 0, "{name} {mode:?}");
+            assert!(n.aot_steps + n.jit_steps + n.interpreted <= b.steps);
+            assert_eq!(
+                n.aot_calls + n.jit_calls + n.interpreted,
+                n.cache_hits + n.cache_misses
+            );
+            assert_eq!(n.jit_steps, b.jit_steps);
+            assert_eq!(n.compilations > 0, n.jit_calls > 0);
+            continue;
+        }
+        assert_eq!(b.native, Default::default());
+        assert_eq!(b.jit_steps, 0, "{name}");
+        assert_eq!(a.blocks, Default::default(), "{name}");
+        assert!(b.blocks.instructions <= b.steps, "{name}");
+        assert!(
+            b.blocks.dispatches < b.blocks.instructions,
+            "{name}: {:?}",
+            b.blocks
+        );
+        assert!(
+            (2..=16).contains(&b.blocks.max_slice),
+            "{name}: {:?}",
+            b.blocks
+        );
+    }
 }
 
 const STANDALONE: &[(&str, &[u8])] = &[
@@ -90,10 +116,7 @@ const STANDALONE: &[(&str, &[u8])] = &[
 #[test]
 fn all_successful_standalone_fixtures_match() {
     for (name, bytes) in STANDALONE {
-        let expected =
-            run_with(bytes, Backend::Interpreter).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let actual = run_with(bytes, Backend::Block).unwrap_or_else(|e| panic!("{name}: {e}"));
-        equal(name, expected, actual);
+        compare(name, |mode| run_with(bytes, mode));
     }
 }
 
@@ -141,11 +164,7 @@ fn all_linked_fixture_sets_match() {
             None,
         ),
     ] {
-        equal(
-            name,
-            run_linked_with(bytes, name, schema, Backend::Interpreter, dll).unwrap(),
-            run_linked_with(bytes, name, schema, Backend::Block, dll).unwrap(),
-        );
+        compare(name, |mode| run_linked_with(bytes, name, schema, mode, dll));
     }
     let bytes = include_bytes!("../fixtures/attach/attach-fail.exe");
     assert_eq!(
@@ -157,11 +176,7 @@ fn all_linked_fixture_sets_match() {
 #[test]
 fn original_input_and_negative_fixtures_match() {
     for (key, x, y) in [(b'A', 140, 90), (b'B', 240, 130)] {
-        equal(
-            "input",
-            run_input_sample(Backend::Interpreter, key, x, y).unwrap(),
-            run_input_sample(Backend::Block, key, x, y).unwrap(),
-        );
+        compare("input", |mode| run_input_sample(mode, key, x, y));
     }
     let bytes = include_bytes!("../fixtures/tls-lifecycle/tls-forbidden.exe");
     assert_eq!(
@@ -171,11 +186,7 @@ fn original_input_and_negative_fixtures_match() {
     // This fixture tests rejection of invalid foreign-thread window/DC use by
     // handling the API errors *inside* the guest and exiting successfully.
     let bytes = include_bytes!("../fixtures/input/input-foreign-dc.exe");
-    equal(
-        "input-foreign-dc",
-        run_with(bytes, Backend::Interpreter).unwrap(),
-        run_with(bytes, Backend::Block).unwrap(),
-    );
+    compare("input-foreign-dc", |mode| run_with(bytes, mode));
     let mut changed = include_bytes!("../fixtures/hello.exe").to_vec();
     let pos = changed.windows(5).position(|w| w == b"Hello").unwrap();
     changed[pos..pos + 5].copy_from_slice(b"Howdy");

@@ -120,3 +120,17 @@ fn original_delay_layout_diagnostic_is_nonexecuting() {
     assert_eq!(info.imports.len(), info.eager_imports + 1);
     assert!(winpad::pe::load(&malformed, None).is_err());
 }
+
+#[cfg(native_jit)]
+#[test]
+fn hybrid_compiles_delay_loaded_code_on_first_use() {
+    let result = run_linked_with(CLIENT, "delay-client.exe", None, Backend::Hybrid, |name| {
+        assert_eq!(name, "wp-delay.dll");
+        Ok(DLL.to_vec())
+    })
+    .unwrap();
+    assert_eq!(result.steps, 126);
+    assert_eq!(result.output, b"Delay import cached: 42, 43.\r\n");
+    assert_eq!(result.calls["LoadLibraryA"], 1);
+    assert!(result.native.jit_calls > result.native.compilations);
+}

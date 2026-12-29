@@ -300,6 +300,11 @@ impl Memory {
         }
     }
     pub fn fetch(&self, pc: u64) -> Res<u32> {
+        Ok(u32::from_le_bytes(
+            self.fetch_bytes(pc, 4)?.try_into().unwrap(),
+        ))
+    }
+    pub fn fetch_bytes(&self, pc: u64, len: usize) -> Res<&[u8]> {
         // No virtual allocation can ever become executable. Do not route
         // fetch through its data arena, even when a page is readable/RW.
         if vmem::in_arena(pc) {
@@ -318,10 +323,8 @@ impl Memory {
         if pc % 4 != 0 {
             return Err(format!("misaligned PC {pc:#x}"));
         }
-        let (i, j) = self.locate(pc, 4, 'X')?;
-        Ok(u32::from_le_bytes(
-            self.0[i].data[j..j + 4].try_into().unwrap(),
-        ))
+        let (i, j) = self.locate(pc, len, 'X')?;
+        Ok(&self.0[i].data[j..j + len])
     }
     pub fn bytes(&self, addr: u64, n: usize) -> Res<&[u8]> {
         if vmem::in_arena(addr) {
