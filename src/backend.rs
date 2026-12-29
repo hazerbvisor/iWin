@@ -1,12 +1,13 @@
-//! Execution stays behind a single-instruction contract. Fuel, import traps,
-//! scheduling and address permissions are owned by the runtime in all modes.
+//! All modes share the CPU's per-instruction checks. Portable blocks batch a
+//! bounded group of predecoded instructions, never allocating executable memory.
 use crate::{
-    cpu::Cpu,
+    cpu::{Cpu, Event},
     ir::{decode, Instruction, Op::*},
     memory::Memory,
     pe::Image,
     Res,
 };
+use std::collections::BTreeMap;
 
 include!(concat!(env!("OUT_DIR"), "/aot.rs"));
 
@@ -14,7 +15,27 @@ include!(concat!(env!("OUT_DIR"), "/aot.rs"));
 pub enum Backend {
     Interpreter,
     Aot,
+    Block,
     Jit,
+}
+
+const MAX_BLOCK_WORDS: usize = 16;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlockStats {
+    /// Number of actually dispatched spans (including interior block entries).
+    pub dispatches: u64,
+    /// Successful guest CPU instructions, not synthetic return/import ticks.
+    pub instructions: u64,
+    /// Longest span actually executed in a single dispatch.
+    pub max_slice: usize,
+}
+
+fn ends_block(i: Instruction) -> bool {
+    matches!(
+        i.op,
+        Branch | Indirect | Conditional | TestBit | Unsupported
+    )
 }
 
 // IDs follow the build-time fixture manifest in build.rs. A linked sample
@@ -42,6 +63,8 @@ pub struct Engine {
     linked: bool,
     ready: bool,
     admitted: Vec<Admission>,
+    blocks: BTreeMap<u64, Vec<Instruction>>,
+    block_stats: BlockStats,
     #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
     words: std::collections::BTreeSet<u32>,
     #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
@@ -86,6 +109,8 @@ impl Engine {
             linked,
             ready: false,
             admitted: Vec::new(),
+            blocks: BTreeMap::new(),
+            block_stats: BlockStats::default(),
             #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
             words: Default::default(),
             #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
@@ -124,10 +149,15 @@ impl Engine {
         {
             return Err("duplicate or overlapping compiled sample image".into());
         }
+        // Stage a complete image before publishing its blocks. A failed
+        // comparison must not make any partial block available to the engine.
+        let mut blocks = BTreeMap::new();
         for s in image.sections.iter().filter(|s| s.execute) {
             if s.write || s.size % 4 != 0 {
                 return Err("compiled sample code must be immutable and aligned".into());
             }
+            let mut start = image.base + s.rva as u64;
+            let mut group = Vec::new();
             for (index, bytes) in image
                 .bytes
                 .get(s.rva..s.rva.checked_add(s.size).ok_or("section overflow")?)
@@ -140,12 +170,23 @@ impl Engine {
                 if instruction.raw != word {
                     return Err("mapped sample code differs from bundled code".into());
                 }
+                if self.mode == Backend::Block {
+                    group.push(instruction);
+                    if group.len() == MAX_BLOCK_WORDS || ends_block(instruction) {
+                        blocks.insert(start, std::mem::take(&mut group));
+                        start = image.base + (s.rva + 4 * (index + 1)) as u64;
+                    }
+                }
                 #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
                 if self.mode == Backend::Jit {
                     self.words.insert(word);
                 }
             }
+            if !group.is_empty() {
+                blocks.insert(start, group);
+            }
         }
+        self.blocks.extend(blocks);
         self.admitted.push(Admission {
             id,
             base: image.base,
@@ -183,6 +224,14 @@ impl Engine {
         if !self.ready {
             return Err("engine still awaiting linked modules".into());
         }
+        if self.mode == Backend::Block {
+            let (block, offset) = Self::block_at(&self.blocks, cpu.pc)?;
+            Self::checked_block_step(cpu, mem, block[offset])?;
+            self.block_stats.dispatches += 1;
+            self.block_stats.instructions += 1;
+            self.block_stats.max_slice = self.block_stats.max_slice.max(1);
+            return Ok(());
+        }
         if self.mode != Backend::Interpreter {
             let image = self
                 .admitted
@@ -213,6 +262,78 @@ impl Engine {
             }
         };
         cpu.step(instruction, mem)
+    }
+
+    fn block_at(blocks: &BTreeMap<u64, Vec<Instruction>>, pc: u64) -> Res<(&[Instruction], usize)> {
+        if pc % 4 != 0 {
+            return Err("compiled block PC misaligned".into());
+        }
+        let (start, block) = blocks
+            .range(..=pc)
+            .next_back()
+            .ok_or("PC outside compiled sample blocks")?;
+        let offset = pc - start;
+        if offset / 4 >= block.len() as u64 {
+            return Err("PC outside compiled sample blocks".into());
+        }
+        Ok((block, (offset / 4) as usize))
+    }
+
+    fn checked_block_step(cpu: &mut Cpu, mem: &mut Memory, i: Instruction) -> Res<()> {
+        if mem.fetch(cpu.pc)? != i.raw {
+            return Err("fetched code differs from bundled code".into());
+        }
+        cpu.step(i, mem)
+    }
+
+    pub(crate) fn uses_blocks(&self) -> bool {
+        self.mode == Backend::Block
+    }
+
+    /// Execute a suffix of a predecoded block. The caller has already checked
+    /// and charged the first iteration. All additional members use the exact
+    /// same CPU tick function, including return/import handling and fuel.
+    pub(crate) fn run_block(
+        &mut self,
+        cpu: &mut Cpu,
+        mem: &mut Memory,
+        budget: &mut u64,
+        remaining: &mut usize,
+    ) -> Res<Option<Event>> {
+        let entry_pc = cpu.pc;
+        if !self.ready {
+            return Err(format!(
+                "engine still awaiting linked modules at {entry_pc:#x}"
+            ));
+        }
+        let (block, offset) =
+            Self::block_at(&self.blocks, entry_pc).map_err(|e| format!("{e} at {entry_pc:#x}"))?;
+        // No code allocation or scanning while running, and no eager live-byte
+        // checks of a later instruction that might not actually be reached.
+        self.block_stats.dispatches += 1;
+        let mut executed = 0;
+        for (index, i) in block[offset..].iter().copied().enumerate() {
+            // End the dispatch precisely at the quantum boundary or a changed
+            // PC. New dispatches may enter any aligned member of any block.
+            if index != 0 {
+                if *remaining == 0 || cpu.pc != entry_pc.wrapping_add(4 * index as u64) {
+                    break;
+                }
+                if let Some(event) = cpu.begin_iteration(budget, remaining)? {
+                    return Ok(Some(event));
+                }
+            }
+            let pc = cpu.pc;
+            Self::checked_block_step(cpu, mem, i).map_err(|e| format!("{e} at {pc:#x}"))?;
+            executed += 1;
+            self.block_stats.instructions += 1;
+            self.block_stats.max_slice = self.block_stats.max_slice.max(executed);
+        }
+        Ok(None)
+    }
+
+    pub fn block_stats(&self) -> BlockStats {
+        self.block_stats
     }
 
     pub fn jit_steps(&self) -> u64 {
@@ -262,6 +383,11 @@ mod tests {
     #[test]
     fn linked_aot_exact_set_and_rebased_address() {
         check_linked(Backend::Aot);
+    }
+
+    #[test]
+    fn linked_blocks_exact_set_and_rebased_address() {
+        check_linked(Backend::Block);
     }
 
     #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
@@ -322,6 +448,11 @@ mod tests {
         check_process_attach(Backend::Aot);
     }
 
+    #[test]
+    fn attach_blocks_parity_and_no_mixed_fixture_set() {
+        check_process_attach(Backend::Block);
+    }
+
     #[cfg(all(feature = "llvm-jit", target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn attach_jit_parity_and_no_mixed_fixture_set() {
@@ -341,5 +472,130 @@ mod tests {
             .step(&mut cpu, &mut mem)
             .unwrap_err()
             .contains("differs"));
+    }
+
+    #[test]
+    fn block_fuel_and_tampering_are_checked_one_member_at_a_time() {
+        const HELLO: &[u8] = include_bytes!("../fixtures/hello.exe");
+        let run = |mode: Backend| {
+            let image = pe::load(HELLO, None).unwrap();
+            let mut engine = Engine::new(mode, HELLO, &image).unwrap();
+            // Enter inside the original first block. The ADRP executes; no
+            // subsequent member must execute while the budget is exhausted.
+            let start = image.entry + 4;
+            let mut mem = Memory::new(image);
+            let mut cpu = Cpu::new(&mut mem, 0, start, 41).unwrap();
+            let mut budget = 1;
+            assert_eq!(
+                cpu.run(&mut mem, &mut budget, &mut engine).err().unwrap(),
+                "instruction budget exhausted"
+            );
+            assert_eq!(budget, 0);
+            assert_eq!(cpu.pc, start + 4);
+            if mode == Backend::Block {
+                assert_eq!(
+                    engine.block_stats(),
+                    BlockStats {
+                        dispatches: 1,
+                        instructions: 1,
+                        max_slice: 1
+                    }
+                );
+            }
+            cpu.x
+        };
+        assert_eq!(run(Backend::Block), run(Backend::Interpreter));
+
+        // Change a *later* live word after successful image admission. A
+        // short quantum must not eagerly validate or execute that word.
+        let mut image = pe::load(HELLO, None).unwrap();
+        let mut engine = Engine::new(Backend::Block, HELLO, &image).unwrap();
+        let start = image.entry + 4;
+        image.bytes[(start + 4 - image.base) as usize] ^= 1;
+        let mut mem = Memory::new(image);
+        let mut cpu = Cpu::new(&mut mem, 0, start, 41).unwrap();
+        let mut budget = 3;
+        let mut remaining = 1;
+        assert!(cpu
+            .begin_iteration(&mut budget, &mut remaining)
+            .unwrap()
+            .is_none());
+        assert!(engine
+            .run_block(&mut cpu, &mut mem, &mut budget, &mut remaining)
+            .unwrap()
+            .is_none());
+        assert_eq!((cpu.pc, budget, remaining), (start + 4, 2, 0));
+        let regs = cpu.x;
+        let err = cpu.run(&mut mem, &mut budget, &mut engine).err().unwrap();
+        assert_eq!(
+            err,
+            format!("fetched code differs from bundled code at {:#x}", start + 4)
+        );
+        assert_eq!(cpu.x, regs);
+        assert_eq!(cpu.pc, start + 4);
+        assert_eq!(budget, 1);
+        assert_eq!(engine.block_stats().instructions, 1);
+    }
+
+    #[test]
+    fn block_quantum_ends_before_synthetic_events_and_interior_targets_work() {
+        use crate::memory::{RETURN, TRAPS};
+        const HELLO: &[u8] = include_bytes!("../fixtures/hello.exe");
+        let image = pe::load(HELLO, None).unwrap();
+        let mut engine = Engine::new(Backend::Block, HELLO, &image).unwrap();
+        let start = image.entry;
+        let mut mem = Memory::new(image);
+        let mut cpu = Cpu::new(&mut mem, 0, start + 0x10, 41).unwrap(); // original BLR X8
+        for target in [RETURN, TRAPS, start + 4] {
+            cpu.pc = start + 0x10;
+            cpu.x[8] = target;
+            let mut budget = 5;
+            let mut remaining = 1;
+            assert!(cpu
+                .begin_iteration(&mut budget, &mut remaining)
+                .unwrap()
+                .is_none());
+            assert!(engine
+                .run_block(&mut cpu, &mut mem, &mut budget, &mut remaining)
+                .unwrap()
+                .is_none());
+            assert_eq!((cpu.pc, budget, remaining), (target, 4, 0));
+            match target {
+                RETURN => assert!(matches!(
+                    cpu.run(&mut mem, &mut budget, &mut engine),
+                    Ok(Event::Return(41))
+                )),
+                TRAPS => assert!(matches!(
+                    cpu.run(&mut mem, &mut budget, &mut engine),
+                    Ok(Event::Import(0))
+                )),
+                _ => {
+                    // Enter inside the predecoded original block and execute
+                    // exactly one instruction under the remaining budget.
+                    remaining = 1;
+                    assert!(cpu
+                        .begin_iteration(&mut budget, &mut remaining)
+                        .unwrap()
+                        .is_none());
+                    assert!(engine
+                        .run_block(&mut cpu, &mut mem, &mut budget, &mut remaining)
+                        .unwrap()
+                        .is_none());
+                    assert_eq!(cpu.pc, target + 4);
+                }
+            }
+            assert_eq!(budget, 3);
+        }
+        for pc in [start + 1, start + 0x1000, 0] {
+            cpu.pc = pc;
+            let regs = cpu.x;
+            let err = cpu.run(&mut mem, &mut 1, &mut engine).err().unwrap();
+            assert!(
+                err.contains("compiled") && err.contains(&format!("at {pc:#x}")),
+                "{err}"
+            );
+            assert_eq!(cpu.x, regs);
+            assert_eq!(cpu.pc, pc);
+        }
     }
 }

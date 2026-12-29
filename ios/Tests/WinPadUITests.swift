@@ -6,10 +6,10 @@ final class WinPadUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         runSamples(in: app, mode: "run.interpreted")
-        let mode = app.switches["mode.compiled"]
-        reveal(mode, in: runtimeScroll(in: app))
-        mode.tap()
+        selectMode("AOT", in: app)
         runSamples(in: app, mode: "run.compiled")
+        selectMode("Block interpreter", in: app)
+        runSamples(in: app, mode: "run.block")
     }
 
     @MainActor
@@ -17,10 +17,46 @@ final class WinPadUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         runInput(in: app, key: "A", mode: "run.interpreted", xFraction: 0.2, yFraction: 0.7)
-        let mode = app.switches["mode.compiled"]
-        reveal(mode, in: runtimeScroll(in: app))
-        mode.tap()
+        selectMode("AOT", in: app)
         runInput(in: app, key: "B", mode: "run.compiled", xFraction: 0.8, yFraction: 0.3)
+        selectMode("Block interpreter", in: app)
+        runInput(in: app, key: "A", mode: "run.block", xFraction: 0.2, yFraction: 0.7)
+    }
+
+    @MainActor
+    func testRuntimeStatusAndSampleMode() {
+        let app = XCUIApplication()
+        app.launch()
+        let scroll = runtimeScroll(in: app)
+        let jit = app.staticTexts["runtime.jit.status"]
+        let selected = app.staticTexts["runtime.mode.selected"]
+        for (option, status) in [
+            ("Interpreter", "Interpreter"),
+            ("AOT", "Precompiled samples (AOT)"),
+            ("Block interpreter", "Block interpreter")
+        ] {
+            selectMode(option, in: app)
+            reveal(jit, in: scroll)
+            XCTAssertEqual(jit.label, "Unavailable in this build")
+            reveal(selected, in: scroll)
+            XCTAssertEqual(selected.label, status)
+        }
+        XCTAssertFalse(app.staticTexts["runtime.mode.actual"].exists)
+    }
+
+    @MainActor
+    private func selectMode(_ label: String, in app: XCUIApplication) {
+        let scroll = runtimeScroll(in: app)
+        let segmented = app.segmentedControls["mode.selector"]
+        if segmented.exists {
+            reveal(segmented, in: scroll)
+            segmented.buttons[label].tap()
+        } else {
+            let menu = app.descendants(matching: .any).matching(identifier: "mode.selector").firstMatch
+            reveal(menu, in: scroll)
+            menu.tap()
+            app.buttons[label].firstMatch.tap()
+        }
     }
 
     @MainActor
@@ -49,6 +85,11 @@ final class WinPadUITests: XCTestCase {
         let report = app.staticTexts["run.report"]
         XCTAssertTrue(report.waitForExistence(timeout: 10))
         XCTAssertTrue(report.label.contains("Exit code 0"), report.label)
+        if mode == "run.block" {
+            XCTAssertTrue(report.label.contains("Portable blocks"), report.label)
+            XCTAssertTrue(report.label.contains("Portable block dispatches"), report.label)
+            XCTAssertTrue(report.label.contains("(no native JIT)"), report.label)
+        }
         reveal(app.images["run.frame"], in: runtimeScroll(in: app))
         XCTAssertTrue(app.images["run.frame"].waitForExistence(timeout: 10))
     }
@@ -82,6 +123,11 @@ final class WinPadUITests: XCTestCase {
             XCTAssertTrue(report.waitForExistence(timeout: 10))
             XCTAssertTrue(report.label.contains(expected), report.label)
             XCTAssertTrue(report.label.contains("Exit code 0"), report.label)
+            if expectedMode == "run.block" {
+                XCTAssertTrue(report.label.contains("Portable blocks"), report.label)
+                XCTAssertTrue(report.label.contains("Portable block dispatches"), report.label)
+                XCTAssertTrue(report.label.contains("(no native JIT)"), report.label)
+            }
             if interpreterOnly {
                 let expectedSteps = sample == "delay" ? 126 : 178
                 XCTAssertTrue(report.label.contains("\(expectedSteps) Interpreter steps"), report.label)
@@ -91,6 +137,15 @@ final class WinPadUITests: XCTestCase {
             if sample == "draw" {
                 reveal(app.images["run.frame"], in: runtimeScroll(in: app))
                 XCTAssertTrue(app.images["run.frame"].waitForExistence(timeout: 10))
+            }
+            if sample == "delay" && mode == "run.block" {
+                // Interpreter-only controls must not be mislabeled as Block interpreter.
+                let actual = app.staticTexts["runtime.mode.actual"]
+                reveal(actual, in: runtimeScroll(in: app))
+                XCTAssertEqual(actual.label, "Last run: Interpreter")
+                let selected = app.staticTexts["runtime.mode.selected"]
+                reveal(selected, in: runtimeScroll(in: app))
+                XCTAssertEqual(selected.label, "Block interpreter")
             }
         }
     }

@@ -39,6 +39,21 @@ pub unsafe extern "C" fn winpad_run_aot(
 ) -> i32 {
     unsafe { dispatch(exe, len, report, capacity, bgra, pixels_len, Backend::Aot) }
 }
+/// Run the bounded portable block dispatcher for an exact bundled original sample.
+/// # Safety
+/// The host supplies disjoint, valid buffers of the stated lengths. No pointers
+/// are retained. No guest address is ever converted into a native pointer.
+#[no_mangle]
+pub unsafe extern "C" fn winpad_run_block(
+    exe: *const u8,
+    len: usize,
+    report: *mut c_char,
+    capacity: usize,
+    bgra: *mut u8,
+    pixels_len: usize,
+) -> i32 {
+    unsafe { dispatch(exe, len, report, capacity, bgra, pixels_len, Backend::Block) }
+}
 unsafe fn dispatch(
     exe: *const u8,
     len: usize,
@@ -100,6 +115,7 @@ pub unsafe extern "C" fn winpad_run_linked_sample(
     let backend = match use_aot {
         0 => Backend::Interpreter,
         1 => Backend::Aot,
+        2 => Backend::Block,
         _ => {
             write("Invalid sample execution mode");
             return -1;
@@ -159,6 +175,7 @@ pub unsafe extern "C" fn winpad_run_attach_sample(
     let backend = match use_aot {
         0 => Backend::Interpreter,
         1 => Backend::Aot,
+        2 => Backend::Block,
         _ => {
             write("Invalid sample execution mode");
             return -1;
@@ -217,6 +234,7 @@ pub unsafe extern "C" fn winpad_run_tls_sample(
     let backend = match use_aot {
         0 => Backend::Interpreter,
         1 => Backend::Aot,
+        2 => Backend::Block,
         _ => {
             write("Invalid sample execution mode");
             return -1;
@@ -403,6 +421,7 @@ pub unsafe extern "C" fn winpad_run_input_sample(
     let mode = match use_aot {
         0 => Backend::Interpreter,
         1 => Backend::Aot,
+        2 => Backend::Block,
         _ => {
             write("Invalid sample execution mode");
             return -1;
@@ -455,7 +474,7 @@ mod input_tests {
         let mut report = [0 as c_char; 8192];
         let mut pixels = vec![0x5a; FRAME];
         for (mode, key, x, y, len) in [
-            (2, b'A', 140, 90, FRAME),
+            (3, b'A', 140, 90, FRAME),
             (0, b'C', 140, 90, FRAME),
             (0, b'A', 320, 90, FRAME),
             (0, b'B', 240, 200, FRAME),
@@ -501,5 +520,26 @@ mod input_tests {
                 .frame
                 .unwrap()
         );
+        let reference = pixels.clone();
+        pixels.fill(0);
+        let code = unsafe {
+            winpad_run_input_sample(
+                2,
+                b'B',
+                240,
+                130,
+                report.as_mut_ptr(),
+                report.len(),
+                pixels.as_mut_ptr(),
+                FRAME,
+            )
+        };
+        assert_eq!(code, 1);
+        assert_eq!(pixels, reference);
+        let output = unsafe { std::ffi::CStr::from_ptr(report.as_ptr()) }
+            .to_str()
+            .unwrap();
+        assert!(output.contains("Exit code 0"));
+        assert!(output.contains("Portable blocks"));
     }
 }

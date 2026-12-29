@@ -20,7 +20,7 @@ private struct RuntimeView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ScaledMetric(relativeTo: .body) private var actionWidth: CGFloat = 205
-    @State private var compiledSamples = false
+    @State private var sampleMode: Interpreter.Mode = .interpreter
     @State private var lastMode = Interpreter.Mode.interpreter
     @State private var pickingFile = false
     @State private var running = false
@@ -33,17 +33,9 @@ private struct RuntimeView: View {
                 Text("Run a small Windows ARM64 executable. Each run starts a fresh session. The Windows desktop is unavailable.")
                     .foregroundStyle(.secondary)
 
-                Toggle(isOn: $compiledSamples) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Use precompiled samples (AOT)")
-                            .font(.headline)
-                        Text("Only eligible bundled samples are compiled at build time. Open EXE, delay import and bound reservation always use the interpreter.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .disabled(running)
-                .accessibilityIdentifier("mode.compiled")
+                RuntimeStatusCard(selection: $sampleMode,
+                                  actualMode: (running || (result?.status ?? -1) >= 0) ? lastMode : nil,
+                                  running: running)
 
                 GroupBox {
                     LazyVGrid(columns: actionColumns, alignment: .leading, spacing: 10) {
@@ -78,7 +70,7 @@ private struct RuntimeView: View {
         .navigationTitle("iWin")
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.data]) { selection in
             switch selection {
-            case .success(let url): start(url)
+            case .success(let url): start(url, mode: .interpreter)
             case .failure(let error):
                 let failure = error as NSError
                 if failure.domain != NSCocoaErrorDomain || failure.code != CocoaError.Code.userCancelled.rawValue {
@@ -134,12 +126,12 @@ private struct RuntimeView: View {
             fail(resource, "The sample is missing from this build.")
             return
         }
-        start(url, mode: compiledSamples ? .compiledSample : .interpreter)
+        start(url, mode: sampleMode)
     }
 
     private func startLinkedSample() {
         guard !running else { return }
-        let mode: Interpreter.Mode = compiledSamples ? .compiledSample : .interpreter
+        let mode = sampleMode
         lastMode = mode
         name = "client.exe"
         running = true
@@ -154,7 +146,7 @@ private struct RuntimeView: View {
 
     private func startAttachSample() {
         guard !running else { return }
-        let mode: Interpreter.Mode = compiledSamples ? .compiledSample : .interpreter
+        let mode = sampleMode
         lastMode = mode
         name = "attach-root.exe"
         running = true
@@ -169,7 +161,7 @@ private struct RuntimeView: View {
 
     private func startTLSSample() {
         guard !running else { return }
-        let mode: Interpreter.Mode = compiledSamples ? .compiledSample : .interpreter
+        let mode = sampleMode
         lastMode = mode
         name = "tls-linked.exe"
         running = true
@@ -212,7 +204,7 @@ private struct RuntimeView: View {
 
     private func startInputSample(key: UInt8, x: UInt16, y: UInt16) {
         guard !running else { return }
-        let mode: Interpreter.Mode = compiledSamples ? .compiledSample : .interpreter
+        let mode = sampleMode
         lastMode = mode
         let keyLabel = key == 0x41 ? "A" : "B"
         name = "input-root.exe · \(keyLabel), x: \(x), y: \(y)"
@@ -247,6 +239,105 @@ private struct RuntimeView: View {
                 fail(url.lastPathComponent, error.localizedDescription)
             }
         }
+    }
+}
+
+private extension Interpreter.Mode {
+    var displayName: String {
+        switch self {
+        case .interpreter: "Interpreter"
+        case .compiledSample: "Precompiled samples (AOT)"
+        case .blockSample: "Block interpreter"
+        }
+    }
+
+    var resultName: String {
+        self == .compiledSample ? "Precompiled sample" : displayName
+    }
+
+    var resultIdentifier: String {
+        switch self {
+        case .interpreter: "run.interpreted"
+        case .compiledSample: "run.compiled"
+        case .blockSample: "run.block"
+        }
+    }
+}
+
+private struct RuntimeStatusCard: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Binding var selection: Interpreter.Mode
+    let actualMode: Interpreter.Mode?
+    let running: Bool
+
+    private var compact: Bool { horizontalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize }
+
+    private var statusLayout: AnyLayout {
+        compact
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 24))
+    }
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 12) {
+                statusLayout {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Native JIT", systemImage: "bolt.slash")
+                            .font(.headline)
+                        Text("Unavailable in this build")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("runtime.jit.status")
+                        Text("Backend not included; device permission not checked.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Selected mode", systemImage: "cpu")
+                            .font(.headline)
+                        Text(selection.displayName)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .accessibilityIdentifier("runtime.mode.selected")
+                        if let actualMode {
+                            Text(running ? "Running: \(actualMode.displayName)" : "Last run: \(actualMode.displayName)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("runtime.mode.actual")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Divider()
+                if compact {
+                    samplePicker.pickerStyle(.menu)
+                } else {
+                    samplePicker.pickerStyle(.segmented)
+                }
+                Text("AOT and Block interpreter support eligible bundled samples only. Open EXE, delay import and bound reservation use Interpreter.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 6)
+        } label: {
+            Label("Runtime status", systemImage: "gauge.with.dots.needle.50percent")
+                .font(.headline)
+        }
+    }
+
+    private var samplePicker: some View {
+        Picker("Bundled sample mode", selection: $selection) {
+            Text("Interpreter").tag(Interpreter.Mode.interpreter)
+            Text("AOT").tag(Interpreter.Mode.compiledSample)
+            Text("Block interpreter").tag(Interpreter.Mode.blockSample)
+        }
+        .disabled(running)
+        .accessibilityIdentifier("mode.selector")
     }
 }
 
@@ -325,10 +416,10 @@ private struct ResultView: View {
                 .accessibilityIdentifier(result.status < 0 ? "run.error" : "run.finished")
                 .accessibilityHint(result.status < 0 ? "The runtime report explains the error" : "The completed run is shown below")
             if result.status >= 0 {
-                Text(mode == .compiledSample ? "Precompiled sample" : "Interpreter")
+                Text(mode.resultName)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .accessibilityIdentifier(mode == .compiledSample ? "run.compiled" : "run.interpreted")
+                    .accessibilityIdentifier(mode.resultIdentifier)
             }
             if let pixels = result.frame {
                 DisplaySurface(pixels: pixels)

@@ -15,7 +15,7 @@ pub mod inventory;
 mod linker;
 pub use linker::{run_linked, run_linked_with};
 mod backend;
-pub use backend::Backend;
+pub use backend::{Backend, BlockStats};
 mod bridge;
 mod cpu;
 mod heap;
@@ -74,6 +74,7 @@ struct PendingWait {
 pub struct Outcome {
     pub backend: Backend,
     pub jit_steps: u64,
+    pub blocks: BlockStats,
     pub exit: u32,
     pub steps: u64,
     pub threads: usize,
@@ -92,6 +93,7 @@ impl Outcome {
             Backend::Interpreter => "Interpreter",
             Backend::Jit => "Hybrid JIT",
             Backend::Aot => "AOT",
+            Backend::Block => "Portable blocks",
         };
         let mut s = format!(
             "Exit code {}\n{} {} steps, {} thread(s)\n",
@@ -102,6 +104,12 @@ impl Outcome {
                 "LLVM JIT arithmetic steps {} (other steps interpreted)\n",
                 self.jit_steps
             ))
+        }
+        if self.backend == Backend::Block {
+            s.push_str(&format!(
+                "Portable block dispatches {}, guest instructions {}, longest slice {} (no native JIT)\n",
+                self.blocks.dispatches, self.blocks.instructions, self.blocks.max_slice
+            ));
         }
         for (name, n) in &self.calls {
             s.push_str(&format!("{name} × {n}\n"));
@@ -828,6 +836,7 @@ fn drive<F: FnMut(&str) -> Res<Vec<u8>>>(
     Ok(Outcome {
         backend,
         jit_steps: engine.jit_steps(),
+        blocks: engine.block_stats(),
         exit,
         steps: fuel.min(FUEL) - remaining,
         threads: threads.len(),

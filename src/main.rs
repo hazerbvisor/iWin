@@ -30,7 +30,7 @@ fn main() -> ExitCode {
 fn cli() -> Result<u32, String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let usage =
-        "usage: winpad arm64-compile-report | winpad dvrt-selftest | winpad run|aot|jit FILE.exe [FRAME.bgra] | winpad link|link-aot|link-jit FILE.exe [SCHEMA] | winpad inventory|inventory-needs|inventory-eager|inventory-needs-eager FILE.exe [SCHEMA] | winpad input-demo|input-demo-aot|input-demo-jit A|B X Y [FRAME.bgra] | winpad inspect FILE.exe | winpad media FILE | winpad iso-extents ISO | winpad unwrap ISO OUTPUT";
+        "usage: winpad arm64-compile-report | winpad dvrt-selftest | winpad run|aot|block|jit FILE.exe [FRAME.bgra] | winpad link|link-aot|link-block|link-jit FILE.exe [SCHEMA] | winpad inventory|inventory-needs|inventory-eager|inventory-needs-eager FILE.exe [SCHEMA] | winpad input-demo|input-demo-aot|input-demo-block|input-demo-jit A|B X Y [FRAME.bgra] | winpad inspect FILE.exe | winpad media FILE | winpad iso-extents ISO | winpad unwrap ISO OUTPUT";
     if args
         .first()
         .is_some_and(|arg| arg == "arm64-compile-report")
@@ -57,7 +57,7 @@ fn cli() -> Result<u32, String> {
         println!("{}", winpad::dvrt_selftest()?);
         return Ok(0);
     }
-    if let Some(mode @ ("input-demo" | "input-demo-aot" | "input-demo-jit")) =
+    if let Some(mode @ ("input-demo" | "input-demo-aot" | "input-demo-block" | "input-demo-jit")) =
         args.first().and_then(|v| v.to_str())
     {
         if !(4..=5).contains(&args.len()) {
@@ -76,6 +76,7 @@ fn cli() -> Result<u32, String> {
         };
         let backend = match mode {
             "input-demo-aot" => winpad::Backend::Aot,
+            "input-demo-block" => winpad::Backend::Block,
             "input-demo-jit" => winpad::Backend::Jit,
             _ => winpad::Backend::Interpreter,
         };
@@ -111,6 +112,7 @@ fn cli() -> Result<u32, String> {
         Some(
             cmd @ ("link"
             | "link-aot"
+            | "link-block"
             | "link-jit"
             | "inventory"
             | "inventory-needs"
@@ -164,6 +166,7 @@ fn cli() -> Result<u32, String> {
             }
             let backend = match cmd {
                 "link-aot" => winpad::Backend::Aot,
+                "link-block" => winpad::Backend::Block,
                 "link-jit" => winpad::Backend::Jit,
                 _ => winpad::Backend::Interpreter,
             };
@@ -205,9 +208,10 @@ fn cli() -> Result<u32, String> {
             }
             Ok(0)
         }
-        Some(mode @ ("run" | "aot" | "jit")) => {
+        Some(mode @ ("run" | "aot" | "block" | "jit")) => {
             let backend = match mode {
                 "aot" => winpad::Backend::Aot,
+                "block" => winpad::Backend::Block,
                 "jit" => winpad::Backend::Jit,
                 _ => winpad::Backend::Interpreter,
             };

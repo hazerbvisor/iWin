@@ -41,25 +41,48 @@ impl Cpu {
         Ok(cpu)
     }
     pub fn run(&mut self, mem: &mut Memory, budget: &mut u64, engine: &mut Engine) -> Res<Event> {
-        for _ in 0..4096 {
-            if *budget == 0 {
-                return Err("instruction budget exhausted".into());
+        let mut remaining = 4096;
+        while remaining != 0 {
+            if let Some(event) = self.begin_iteration(budget, &mut remaining)? {
+                return Ok(event);
             }
-            *budget -= 1;
-            if self.pc == RETURN {
-                return Ok(Event::Return(self.x[0] as u32));
+            if engine.uses_blocks() {
+                if let Some(event) = engine.run_block(self, mem, budget, &mut remaining)? {
+                    return Ok(event);
+                }
+            } else {
+                let pc = self.pc;
+                engine
+                    .step(self, mem)
+                    .map_err(|e| format!("{e} at {pc:#x}"))?;
             }
-            if self.pc >= TRAPS && self.pc % 8 == 0 {
-                let slot = (self.pc - TRAPS) / 8;
-                self.pc = self.x[30];
-                return Ok(Event::Import(slot as usize));
-            }
-            let pc = self.pc;
-            engine
-                .step(self, mem)
-                .map_err(|e| format!("{e} at {pc:#x}"))?;
         }
         Ok(Event::Quantum)
+    }
+
+    /// Charge one scheduler iteration in every backend, even for synthetic
+    /// return/import events. The block dispatcher calls this same function
+    /// before each additional instruction in a slice.
+    pub(crate) fn begin_iteration(
+        &mut self,
+        budget: &mut u64,
+        remaining: &mut usize,
+    ) -> Res<Option<Event>> {
+        debug_assert!(*remaining != 0);
+        if *budget == 0 {
+            return Err("instruction budget exhausted".into());
+        }
+        *budget -= 1;
+        *remaining -= 1;
+        if self.pc == RETURN {
+            return Ok(Some(Event::Return(self.x[0] as u32)));
+        }
+        if self.pc >= TRAPS && self.pc % 8 == 0 {
+            let slot = (self.pc - TRAPS) / 8;
+            self.pc = self.x[30];
+            return Ok(Some(Event::Import(slot as usize)));
+        }
+        Ok(None)
     }
     fn cond(&self, c: u32) -> bool {
         let flag = match c >> 1 {

@@ -13,8 +13,12 @@ enum Interpreter {
     static let height = 200
     static let fileLimit = 32 * 1024 * 1024
 
-    enum Mode: Sendable {
-        case interpreter, compiledSample
+    /// ABI values for the limited original bundled-sample bridge.
+    /// Portable block execution is interpretation, not native JIT.
+    enum Mode: Int32, Sendable, Hashable {
+        case interpreter = 0
+        case compiledSample = 1
+        case blockSample = 2
     }
 
     enum LoadError: LocalizedError {
@@ -30,7 +34,11 @@ enum Interpreter {
     }
 
     static func run(url: URL, mode: Mode = .interpreter) throws -> RunResult {
-        let launch = mode == .compiledSample ? winpad_run_aot : winpad_run
+        let launch = switch mode {
+        case .interpreter: winpad_run
+        case .compiledSample: winpad_run_aot
+        case .blockSample: winpad_run_block
+        }
         let bytes = try load(url)
         var report = [CChar](repeating: 0, count: 65_536)
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -49,7 +57,7 @@ enum Interpreter {
     static func runLinkedSample(mode: Mode = .interpreter) -> RunResult {
         var report = [CChar](repeating: 0, count: 65_536)
         let status = report.withUnsafeMutableBufferPointer { text in
-            winpad_run_linked_sample(mode == .compiledSample ? 1 : 0, text.baseAddress, text.count)
+            winpad_run_linked_sample(mode.rawValue, text.baseAddress, text.count)
         }
         let output = String(decoding: report.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         return RunResult(status: status, report: output, frame: nil)
@@ -58,7 +66,7 @@ enum Interpreter {
     static func runAttachSample(mode: Mode = .interpreter) -> RunResult {
         var report = [CChar](repeating: 0, count: 65_536)
         let status = report.withUnsafeMutableBufferPointer { text in
-            winpad_run_attach_sample(mode == .compiledSample ? 1 : 0, text.baseAddress, text.count)
+            winpad_run_attach_sample(mode.rawValue, text.baseAddress, text.count)
         }
         let output = String(decoding: report.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         return RunResult(status: status, report: output, frame: nil)
@@ -67,7 +75,7 @@ enum Interpreter {
     static func runTLSSample(mode: Mode = .interpreter) -> RunResult {
         var report = [CChar](repeating: 0, count: 65_536)
         let status = report.withUnsafeMutableBufferPointer { text in
-            winpad_run_tls_sample(mode == .compiledSample ? 1 : 0, text.baseAddress, text.count)
+            winpad_run_tls_sample(mode.rawValue, text.baseAddress, text.count)
         }
         let output = String(decoding: report.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         return RunResult(status: status, report: output, frame: nil)
@@ -98,7 +106,7 @@ enum Interpreter {
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let status = report.withUnsafeMutableBufferPointer { text in
             pixels.withUnsafeMutableBufferPointer { bgra in
-                winpad_run_input_sample(mode == .compiledSample ? 1 : 0, key, x, y,
+                winpad_run_input_sample(mode.rawValue, key, x, y,
                                         text.baseAddress, text.count, bgra.baseAddress, bgra.count)
             }
         }

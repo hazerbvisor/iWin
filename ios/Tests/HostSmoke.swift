@@ -2,6 +2,36 @@ import Foundation
 
 @main
 enum HostSmoke {
+    /// Compare only original bundled sample results. The extra block dispatch
+    /// statistics describe interpreted guest work, never native JIT permission.
+    private static func checkBlock(_ block: RunResult, against interpreter: RunResult,
+                                   aot: RunResult) {
+        precondition(block.status == interpreter.status && block.status == aot.status, block.report)
+        precondition(block.frame == interpreter.frame && block.frame == aot.frame, "Block frame mismatch")
+
+        let original = interpreter.report.components(separatedBy: "\n")
+        let precompiled = aot.report.components(separatedBy: "\n")
+        let portable = block.report.components(separatedBy: "\n")
+        precondition(original.count >= 2 && precompiled.count >= 2 && portable.count >= 3, block.report)
+        precondition(original[0] == portable[0] && precompiled[0] == portable[0], block.report)
+        precondition(portable[1].contains("Portable blocks steps"), block.report)
+        func totalSteps(_ line: String) -> Int? { line.split(separator: " ").first.flatMap { Int($0) } }
+        guard let steps = totalSteps(portable[1]) else { fatalError("Missing Block instruction total") }
+        precondition(totalSteps(original[1]) == steps && totalSteps(precompiled[1]) == steps, block.report)
+
+        let stats = portable[2]
+        precondition(stats.hasPrefix("Portable block dispatches ") && stats.hasSuffix("(no native JIT)"), block.report)
+        let fields = stats.split(separator: " ")
+        precondition(fields.count == 13, stats)
+        guard let dispatches = Int(String(fields[3]).trimmingCharacters(in: CharacterSet(charactersIn: ","))),
+              let guest = Int(String(fields[6]).trimmingCharacters(in: CharacterSet(charactersIn: ","))),
+              let longest = Int(fields[9]) else { fatalError("Invalid Block dispatch counters: \(stats)") }
+        precondition(dispatches > 0 && dispatches <= guest && guest <= steps, stats)
+        precondition(longest > 0 && longest <= guest, stats)
+        precondition(portable.dropFirst(3).elementsEqual(original.dropFirst(2)), block.report)
+        precondition(portable.dropFirst(3).elementsEqual(precompiled.dropFirst(2)), block.report)
+    }
+
     static func main() throws {
         for (sample, expected) in [
             ("hello", "Hello from Windows ARM64!"),
@@ -12,6 +42,8 @@ enum HostSmoke {
             let result = try Interpreter.run(url: url)
             precondition(result.report.contains(expected) && result.report.contains("Exit code 0"), result.report)
             let compiled = try Interpreter.run(url: url, mode: .compiledSample)
+            let block = try Interpreter.run(url: url, mode: .blockSample)
+            checkBlock(block, against: result, aot: compiled)
             precondition(compiled.status == result.status && compiled.report.contains("Exit code 0"), compiled.report)
             precondition(compiled.report.contains(expected), compiled.report)
             precondition(result.report.contains("Interpreter steps") && compiled.report.contains("AOT steps"))
@@ -43,11 +75,14 @@ enum HostSmoke {
             }
             print("\(sample).exe: \(result.report)")
             print("\(sample).exe compiled mode: \(compiled.report)")
+            print("\(sample).exe Block mode: \(block.report)")
         }
 
         let linked = Interpreter.runLinkedSample()
         let compiledLinked = Interpreter.runLinkedSample(mode: .compiledSample)
-        for result in [linked, compiledLinked] {
+        let blockLinked = Interpreter.runLinkedSample(mode: .blockSample)
+        checkBlock(blockLinked, against: linked, aot: compiledLinked)
+        for result in [linked, compiledLinked, blockLinked] {
             precondition(result.status == 0 && result.frame == nil, result.report)
             precondition(result.report.contains("Guest DLL returned 42.") && result.report.contains("Exit code 0"), result.report)
         }
@@ -65,7 +100,9 @@ enum HostSmoke {
 
         let attach = Interpreter.runAttachSample()
         let compiledAttach = Interpreter.runAttachSample(mode: .compiledSample)
-        for result in [attach, compiledAttach] {
+        let blockAttach = Interpreter.runAttachSample(mode: .blockSample)
+        checkBlock(blockAttach, against: attach, aot: compiledAttach)
+        for result in [attach, compiledAttach, blockAttach] {
             precondition(result.status == 0 && result.frame == nil, result.report)
             precondition(result.report.contains("DLL process attach: 17 -> 42.") && result.report.contains("Exit code 0"), result.report)
             precondition(result.report.contains("81 "), result.report)
@@ -84,7 +121,9 @@ enum HostSmoke {
 
         let tls = Interpreter.runTLSSample()
         let compiledTLS = Interpreter.runTLSSample(mode: .compiledSample)
-        for result in [tls, compiledTLS] {
+        let blockTLS = Interpreter.runTLSSample(mode: .blockSample)
+        checkBlock(blockTLS, against: tls, aot: compiledTLS)
+        for result in [tls, compiledTLS, blockTLS] {
             precondition(result.status == 0 && result.frame == nil, result.report)
             precondition(result.report.contains("Static TLS callbacks: 29 + 13 = 42.") && result.report.contains("Exit code 0"), result.report)
         }
@@ -132,15 +171,19 @@ enum HostSmoke {
         // Compare the Swift/C bridge results; no SwiftUI mock is involved.
         let inputA = Interpreter.runInputSample(key: 0x41, x: 140, y: 90)
         let aCompiled = Interpreter.runInputSample(key: 0x41, x: 140, y: 90, mode: .compiledSample)
+        let aBlock = Interpreter.runInputSample(key: 0x41, x: 140, y: 90, mode: .blockSample)
+        checkBlock(aBlock, against: inputA, aot: aCompiled)
         let inputB = Interpreter.runInputSample(key: 0x42, x: 240, y: 130)
         let bCompiled = Interpreter.runInputSample(key: 0x42, x: 240, y: 130, mode: .compiledSample)
-        for result in [inputA, aCompiled, inputB, bCompiled] {
+        let bBlock = Interpreter.runInputSample(key: 0x42, x: 240, y: 130, mode: .blockSample)
+        checkBlock(bBlock, against: inputB, aot: bCompiled)
+        for result in [inputA, aCompiled, aBlock, inputB, bCompiled, bBlock] {
             precondition(result.status == 1 && result.report.contains("Exit code 0"), result.report)
             precondition(result.report.contains("BeginPaint × 4") && result.report.contains("SetPixelV × 17103"), result.report)
         }
         guard let a = inputA.frame, let b = inputB.frame else { fatalError("No input sample frame") }
         precondition(a.count == 320 * 200 * 4 && b.count == a.count)
-        precondition(aCompiled.frame == a && bCompiled.frame == b && a != b)
+        precondition(aCompiled.frame == a && bCompiled.frame == b && aBlock.frame == a && bBlock.frame == b && a != b)
         func pixel(_ frame: [UInt8], _ x: Int, _ y: Int) -> [UInt8] {
             let offset = (y * 320 + x) * 4
             return Array(frame[offset..<offset + 4])
@@ -151,7 +194,7 @@ enum HostSmoke {
         precondition(pixel(b, 240, 130) == [0, 0xff, 0, 0xff])
         let invalidInput = Interpreter.runInputSample(key: 0x41, x: 320, y: 0)
         precondition(invalidInput.status == -1 && invalidInput.frame == nil)
-        print("Swift input bridge: original guest frame parity and distinct inputs.")
+        print("Swift input bridge: original guest frame parity and distinct inputs in Interpreter, AOT and Block.")
 
         // Exercise the C boundary directly with a short report and pixel buffer.
         let drawing = try Data(contentsOf: URL(fileURLWithPath: "fixtures/draw.exe"))
