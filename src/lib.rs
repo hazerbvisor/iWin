@@ -1,3 +1,4 @@
+
 //! WinPad's interpreter and per-run compatibility environment.
 pub mod apiset;
 pub mod arm64_compile;
@@ -14,6 +15,8 @@ mod initialize;
 pub mod inventory;
 mod linker;
 pub use linker::{run_linked, run_linked_with};
+#[cfg(any(target_os = "ios", all(test, target_os = "macos", target_arch = "aarch64")))]
+mod apple_jit;
 mod backend;
 pub use backend::{Backend, BlockStats, NativeStats};
 mod bridge;
@@ -98,6 +101,12 @@ impl Outcome {
         let mode = match self.backend {
             Backend::Interpreter => "Interpreter",
             Backend::Jit => "LLVM JIT",
+            Backend::Hybrid if cfg!(target_os = "ios") => match (self.native.aot_calls > 0, self.native.jit_calls > 0) {
+                (true, true) => "Hybrid AOT + JIT",
+                (true, false) => "Hybrid AOT (no JIT calls)",
+                (false, true) => "Hybrid JIT",
+                (false, false) => "Hybrid interpreter fallback",
+            },
             Backend::Hybrid => "Hybrid AOT + JIT",
             Backend::Aot => "AOT",
             Backend::Block => "Portable blocks",
