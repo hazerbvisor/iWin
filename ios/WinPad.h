@@ -1,8 +1,83 @@
-
 #ifndef WINPAD_H
 #define WINPAD_H
 #include <stddef.h>
 #include <stdint.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS && !TARGET_OS_SIMULATOR && defined(__arm64__)
+#include <sys/sysctl.h>
+#include <unistd.h>
+#include <dlfcn.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <mach/mach.h>
+#if __has_include(<IOKit/IOKitKeys.h>)
+#include <IOKit/IOKitKeys.h>
+#endif
+#ifndef kIORegistryEntryPropertyKeysKey
+#define kIORegistryEntryPropertyKeysKey "IORegistryEntryPropertyKeys"
+#endif
+int32_t winpad_direct_session(void);
+int32_t winpad_install_pool(uintptr_t,uintptr_t,size_t);
+
+static inline int iwin_debug_state(void) {
+    int (*status)(pid_t,unsigned,void*,size_t) = dlsym(RTLD_DEFAULT,"csops");
+    uint32_t flags = 0;
+    if (!status || status(getpid(),0,&flags,sizeof(flags))) return -1;
+    if (!(flags & 4)) return -2; // CS_GET_TASK_ALLOW
+    struct kinfo_proc proc = {0};
+    int mib[] = {CTL_KERN,KERN_PROC,KERN_PROC_PID,getpid()};
+    size_t size = sizeof(proc);
+    if (sysctl(mib,4,&proc,&size,NULL,0) || size != sizeof(proc)) return -1;
+    return ((flags & 0x10000000) ? 1 : 0) | ((proc.kp_proc.p_flag & P_TRACED) ? 2 : 0);
+}
+
+static inline int iwin_txm(void) {
+    void *io = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+    if (!io) return -1;
+    mach_port_t (*entry)(mach_port_t,const char*) = dlsym(io,"IORegistryEntryFromPath");
+    CFTypeRef (*property)(mach_port_t,CFStringRef,CFAllocatorRef,uint32_t) = dlsym(io,"IORegistryEntryCreateCFProperty");
+    int (*releaseEntry)(mach_port_t) = dlsym(io,"IOObjectRelease");
+    int result = -1;
+    if (entry && property && releaseEntry) {
+        mach_port_t map = entry(0,"IODeviceTree:/chosen/memory-map");
+        if (map) {
+            CFTypeRef keys = property(map,CFSTR(kIORegistryEntryPropertyKeysKey),NULL,0);
+            if (keys && CFGetTypeID(keys)==CFArrayGetTypeID()) {
+                result = CFArrayContainsValue(keys,CFRangeMake(0,CFArrayGetCount(keys)),CFSTR("TXM"));
+            }
+            if (keys) CFRelease(keys);
+            releaseEntry(map);
+        }
+    }
+    dlclose(io);
+    return result;
+}
+
+// Only called after a fresh, requested universal.js attachment.
+static inline int iwin_prepare_pool(void) {
+    if (iwin_debug_state()!=3) return 0;
+    const vm_size_t length = vm_page_size;
+    register uintptr_t rx __asm__("x0") = 0;
+    register uintptr_t size __asm__("x1") = length;
+    __asm__ volatile("mov x16, #1\n\tbrk #0xf00d" : "+r"(rx), "+r"(size) :: "x16", "memory");
+    vm_address_t address = rx, alias = 0;
+    vm_prot_t cur = 0, max = 0;
+    mach_port_t task = mach_task_self();
+    int ok = address && !(address % length) &&
+        vm_remap(task,&alias,length,0,VM_FLAGS_ANYWHERE,task,address,FALSE,&cur,&max,VM_INHERIT_NONE)==KERN_SUCCESS &&
+        vm_protect(task,alias,length,FALSE,VM_PROT_READ|VM_PROT_WRITE)==KERN_SUCCESS &&
+        vm_protect(task,address,length,FALSE,VM_PROT_READ|VM_PROT_EXECUTE)==KERN_SUCCESS;
+    if (iwin_debug_state()==3) {
+        __asm__ volatile("mov x16, #0\n\tbrk #0xf00d" ::: "x16", "memory");
+    } else ok = 0;
+    extern int32_t winpad_install_pool(uintptr_t,uintptr_t,size_t);
+    if (ok && iwin_debug_state()==1 && winpad_install_pool(address,alias,length)) return 1;
+    if (alias) vm_deallocate(task,alias,length);
+    if (address && !(address % length)) vm_deallocate(task,address,length);
+    return 0;
+}
+#endif
+#endif
 
 #ifdef __cplusplus
 extern "C" {
