@@ -1,3 +1,4 @@
+
 # Runtime design and compatibility boundaries
 
 ## One process per run
@@ -15,7 +16,7 @@ The scheduler rotates threads after import traps and 4,096-step quanta. All thre
 - **Interpreter** uses the shared A64 decoder in `src/ir.rs`. A 4,096-slot cache per run stores tagged instructions by guest PC. Integer branches, conditional selects, addressing, logical operations, arithmetic and scalar transfers cover a subset of A64. Unsupported operations report a PC and opcode. Floating point, SIMD and atomics are missing.
 - **Portable blocks** group up to 16 predecoded instructions from exact bundled fixtures. Every instruction goes through the checked CPU interpreter.
 - **AOT** requires exact bundled images and approved dependency sets. Cargo maps their executable sections and emits Rust functions for eligible runs, including overlapping entries for direct branch targets. The target compiler optimizes and links them into the normal binary before signing. The build never runs PE code. Rebasing works because the functions read the current guest PC.
-- **JIT** forces runtime compilation for the same exact samples. **Hybrid** selects AOT independently for each recognized module and can also compile new code in validated PE mappings, including supported delay-loaded DLLs. Both require the explicit Linux x86-64 or ARM64 `llvm-jit` feature with LLVM 19 and permission to execute dynamic code. Other builds report JIT unavailable. The iOS archive has no LLVM binding, external debugger integration or permission changes.
+- **JIT** forces runtime compilation for the same exact samples. **Hybrid** selects AOT independently for each recognized module and can also compile new code in validated PE mappings, including supported delay-loaded DLLs. The LLVM modes require the explicit Linux x86-64 or ARM64 `llvm-jit` feature with LLVM 19. iOS Hybrid instead uses fixed-register single-instruction ARM64 leaves for non-flag-setting add/sub and multiply-add/sub on supported devices with external JIT authorization. No LLVM or debugger is embedded. Each run caps native leaves at 512 and stops requesting executable memory after a denial.
 
 ### Shared compiler and dispatcher
 
