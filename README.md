@@ -1,3 +1,4 @@
+
 # iWin
 
 iWin (formerly WinPad) is an experimental user-space runtime for Windows ARM64 programs on iPadOS and, eventually, iOS. The current Xcode target is iPad-only. It runs original PE32+ examples, including guest DLL forwarders and dependency-ordered startup routines. A separate host tool can stage explicitly selected files from installation media. **Windows 11 and Explorer do not run.** No Windows image, Microsoft binary, activation code or Windows SDK library is included.
@@ -43,7 +44,7 @@ See [iPad build and UI tests](ios/README.md), [media setup](docs/media.md), [met
 
 ## Native execution
 
-The default build includes native AOT for known programs. Cargo generates the functions before Xcode links and signs the app. Codemagic continues to export an unsigned IPA that requires legitimate signing. The iPad app reports JIT unavailable and uses the interpreter for imported files.
+The default build includes native AOT for known programs. Cargo generates the functions before Xcode links the app. Codemagic exports an ad-hoc signed IPA carrying `WinPad.entitlements` (including `get-task-allow`); re-sign it when sideloading and keep those entitlements. Imported ARM64 files default to interpretation. Selecting Hybrid enables AOT matches and opportunistic scalar JIT on supported development devices (see the iPad instructions).
 
 On Linux x86-64 or ARM64 hosts authorized to run native dynamic code, install libLLVM-19 and explicitly enable the feature. The following commands compare the same Windows ARM64 program across modes.
 
