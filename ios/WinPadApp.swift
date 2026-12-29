@@ -1,8 +1,60 @@
-
-
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
+
+@MainActor
+private final class DebugSession: ObservableObject {
+    static let shared = DebugSession()
+    @Published var waiting = false
+    @Published var ready = false
+    @Published var message = "Not connected. Hybrid can still use AOT and interpretation."
+
+    func connect() async {
+        #if arch(arm64) && !targetEnvironment(simulator)
+        guard !waiting, !ready else { return }
+        let initial = iwin_debug_state()
+        guard initial >= 0 else {
+            message = initial == -2 ? "Re-sign with get-task-allow enabled." : "Cannot check debugger status."
+            return
+        }
+        let txm = iwin_txm()
+        guard txm >= 0 else { message = "Cannot determine TXM support. JIT stays off."; return }
+        guard initial & 2 == 0 else { message = "Disconnect the existing debugger and retry."; return }
+        guard let id = Bundle.main.bundleIdentifier else { message = "Missing bundle ID."; return }
+        var request = URLComponents()
+        request.scheme = "stikdebug"
+        request.host = "enable-jit"
+        request.queryItems = [URLQueryItem(name: "bundle-id", value: id),
+                              URLQueryItem(name: "pid", value: String(getpid()))]
+        if txm == 1 { request.queryItems?.append(URLQueryItem(name: "script-name", value: "universal.js")) }
+        guard let url = request.url else { message = "Invalid StikDebug URL."; return }
+        waiting = true
+        defer { waiting = false }
+        message = "Waiting for StikDebug…"
+        let app = UIApplication.shared
+        let background = app.beginBackgroundTask(withName: "StikDebug attachment", expirationHandler: nil)
+        defer { if background != .invalid { app.endBackgroundTask(background) } }
+        guard await app.open(url, options: [:]) else {
+            message = "Could not open StikDebug. Check that it’s installed."
+            return
+        }
+        let deadline = Date().addingTimeInterval(25)
+        repeat {
+            let state = iwin_debug_state()
+            if state == (txm == 1 ? 3 : 1) {
+                ready = txm == 1 ? iwin_prepare_pool() == 1 : winpad_direct_session() == 1
+                message = ready ? "JIT ready for this session" : "Executable memory unavailable. Using AOT and interpretation."
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        } while Date() < deadline
+        message = "Attachment timed out. Check StikDebug and retry."
+        #else
+        message = "StikDebug requires a physical iPad."
+        #endif
+    }
+}
 
 @main
 struct WinPadApp: App {
@@ -18,10 +70,12 @@ struct WinPadApp: App {
     }
 }
 
+@MainActor
 private struct RuntimeView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ScaledMetric(relativeTo: .body) private var actionWidth: CGFloat = 205
+    @ObservedObject private var session = DebugSession.shared
     @State private var sampleMode: Interpreter.Mode = .interpreter
     @State private var lastMode = Interpreter.Mode.interpreter
     @State private var pickingFile = false
@@ -38,6 +92,17 @@ private struct RuntimeView: View {
                 RuntimeStatusCard(selection: $sampleMode,
                                   actualMode: (running || (result?.status ?? -1) >= 0) ? lastMode : nil,
                                   running: running, report: result?.report)
+
+                if #available(iOS 26, *), sampleMode == .hybrid {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(session.message).accessibilityIdentifier("runtime.jit.session")
+                        if !session.ready {
+                            Button("Enable JIT with StikDebug") { Task { await session.connect() } }
+                                .buttonStyle(.bordered).disabled(running || session.waiting)
+                            Text("Use a development signature and enable Developer Mode. In LiveContainer, enable Use LiveContainer’s Bundle ID.").font(.caption)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
 
                 GroupBox {
                     LazyVGrid(columns: actionColumns, alignment: .leading, spacing: 10) {
@@ -68,6 +133,7 @@ private struct RuntimeView: View {
             .padding()
             .frame(maxWidth: .infinity)
         }
+        .disabled(session.waiting)
         .accessibilityIdentifier("runtime.scroll")
         .navigationTitle("iWin")
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.data]) { selection in
@@ -302,7 +368,7 @@ private struct RuntimeStatusCard: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("runtime.jit.status")
-                        Text("Hybrid tries native arithmetic on iPadOS 17.4–18.x with StikDebug. Other instructions use AOT or the interpreter.")
+                        Text("Hybrid prefers AOT for bundled samples. A ready JIT session may still show zero calls.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
