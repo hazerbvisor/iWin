@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -16,6 +17,9 @@ struct WinPadApp: App {
 }
 
 private struct RuntimeView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @ScaledMetric(relativeTo: .body) private var actionWidth: CGFloat = 205
     @State private var compiledSamples = false
     @State private var lastMode = Interpreter.Mode.interpreter
     @State private var pickingFile = false
@@ -41,11 +45,16 @@ private struct RuntimeView: View {
                 .disabled(running)
                 .accessibilityIdentifier("mode.compiled")
 
-                ViewThatFits(in: .horizontal) {
-                    HStack { controls.fixedSize() }
-                    VStack(alignment: .leading, spacing: 12) { controls }
+                GroupBox {
+                    LazyVGrid(columns: actionColumns, alignment: .leading, spacing: 10) {
+                        controls
+                    }
+                    .padding(.vertical, 6)
+                } label: {
+                    Label("Run an executable", systemImage: "play.circle")
+                        .font(.headline)
                 }
-                .controlSize(.large)
+                .controlSize(.regular)
                 .disabled(running)
 
                 InputDemoControls(onRun: startInputSample)
@@ -53,6 +62,7 @@ private struct RuntimeView: View {
 
                 if running {
                     ProgressView("Running \(name)…")
+                        .accessibilityIdentifier("run.progress")
                 } else if let result {
                     ResultView(name: name, mode: lastMode, result: result)
                 } else {
@@ -64,43 +74,59 @@ private struct RuntimeView: View {
             .padding()
             .frame(maxWidth: .infinity)
         }
-        .navigationTitle("WinPad")
+        .accessibilityIdentifier("runtime.scroll")
+        .navigationTitle("iWin")
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.data]) { selection in
             switch selection {
             case .success(let url): start(url)
-            case .failure(let error): fail("Import", error.localizedDescription)
+            case .failure(let error):
+                let failure = error as NSError
+                if failure.domain != NSCocoaErrorDomain || failure.code != CocoaError.Code.userCancelled.rawValue {
+                    fail("Import", error.localizedDescription)
+                }
             }
         }
     }
 
+    private var actionColumns: [GridItem] {
+        if dynamicTypeSize.isAccessibilitySize || horizontalSizeClass == .compact {
+            return [GridItem(.flexible(), spacing: 10, alignment: .leading)]
+        }
+        return [GridItem(.adaptive(minimum: actionWidth), spacing: 10, alignment: .leading)]
+    }
+
     @ViewBuilder private var controls: some View {
-        Button("Run hello", systemImage: "play.fill") { sample("hello") }
-            .buttonStyle(.borderedProminent)
-            .accessibilityIdentifier("run.hello")
-        Button("Run drawing", systemImage: "paintbrush") { sample("draw") }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("run.draw")
-        Button("Run services", systemImage: "gearshape.2") { sample("services") }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("run.services")
-        Button("Run linked DLLs", systemImage: "link") { startLinkedSample() }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("run.linked")
-        Button("Run DLL startup", systemImage: "arrow.triangle.branch") { startAttachSample() }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("run.attach")
-        Button("Run TLS startup", systemImage: "memorychip") { startTLSSample() }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("run.tls")
-        Button("Run delay import (Interpreter)", systemImage: "link.badge.plus") { startDelaySample() }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("run.delay")
-        Button("Run bound reservation (Interpreter)", systemImage: "checkmark.shield") { startBoundSample() }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("run.bound")
-        Button("Open EXE", systemImage: "folder") { pickingFile = true }
-            .buttonStyle(.bordered)
+        Button {
+            sample("hello")
+        } label: {
+            actionLabel("Run hello", icon: "play.fill")
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier("run.hello")
+
+        runAction("Run drawing", icon: "paintbrush", id: "run.draw") { sample("draw") }
+        runAction("Open EXE", icon: "folder", id: "run.open") { pickingFile = true }
             .keyboardShortcut("o")
+            .accessibilityHint("Select a Windows ARM64 executable in Files")
+        runAction("Run services", icon: "gearshape.2", id: "run.services") { sample("services") }
+        runAction("Run linked DLLs", icon: "link", id: "run.linked") { startLinkedSample() }
+        runAction("Run DLL startup", icon: "arrow.triangle.branch", id: "run.attach") { startAttachSample() }
+        runAction("Run TLS startup", icon: "memorychip", id: "run.tls") { startTLSSample() }
+        runAction("Run delay import (Interpreter)", icon: "link.badge.plus", id: "run.delay") { startDelaySample() }
+        runAction("Run bound reservation (Interpreter)", icon: "checkmark.shield", id: "run.bound") { startBoundSample() }
+    }
+
+    private func actionLabel(_ title: LocalizedStringKey, icon: String) -> some View {
+        Label(title, systemImage: icon)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+    }
+
+    private func runAction(_ title: LocalizedStringKey, icon: String, id: String,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) { actionLabel(title, icon: icon) }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier(id)
     }
 
     private func sample(_ resource: String) {
@@ -230,6 +256,10 @@ private struct InputDemoControls: View {
     @State private var x = 160.0
     @State private var y = 100.0
 
+    init(onRun: @escaping (UInt8, UInt16, UInt16) -> Void) {
+        self.onRun = onRun
+    }
+
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 14) {
@@ -293,6 +323,7 @@ private struct ResultView: View {
             Label(name, systemImage: result.status < 0 ? "exclamationmark.triangle" : "doc")
                 .font(.headline)
                 .accessibilityIdentifier(result.status < 0 ? "run.error" : "run.finished")
+                .accessibilityHint(result.status < 0 ? "The runtime report explains the error" : "The completed run is shown below")
             if result.status >= 0 {
                 Text(mode == .compiledSample ? "Precompiled sample" : "Interpreter")
                     .font(.subheadline)

@@ -154,6 +154,7 @@
             isa = XCBuildConfiguration; name = Debug;
             buildSettings = {
                 PRODUCT_BUNDLE_IDENTIFIER = org.example.WinPad;
+                INFOPLIST_KEY_CFBundleDisplayName = iWin;
                 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
                 INFOPLIST_KEY_UILaunchScreen_Generation = YES;
                 INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -194,6 +195,7 @@
             isa = XCBuildConfiguration; name = Release;
             buildSettings = {
                 PRODUCT_BUNDLE_IDENTIFIER = org.example.WinPad;
+                INFOPLIST_KEY_CFBundleDisplayName = iWin;
                 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
                 INFOPLIST_KEY_UILaunchScreen_Generation = YES;
                 INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";

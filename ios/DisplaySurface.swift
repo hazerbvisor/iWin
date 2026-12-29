@@ -7,10 +7,13 @@ struct DisplaySurface: View {
     let pixels: [UInt8]
     @State private var failed = false
 
+    init(pixels: [UInt8]) { self.pixels = pixels }
+
     var body: some View {
         if failed {
             ContentUnavailableView("Unable to display frame", systemImage: "display.trianglebadge.exclamationmark",
                                    description: Text("Metal could not present the interpreter output."))
+                .accessibilityIdentifier("run.frame.error")
         } else {
             MetalFrame(pixels: pixels) { failed = true }
         }
@@ -82,7 +85,7 @@ private struct MetalFrame: UIViewRepresentable {
                     guard success else { self?.onFailure?(); return }
                     view?.isAccessibilityElement = true
                     view?.accessibilityTraits = .image
-                    view?.accessibilityLabel = "Guest display, 320 by 200 pixels"
+                    view?.accessibilityLabel = "Completed guest frame, 320 by 200 pixels"
                     view?.accessibilityIdentifier = "run.frame"
                 }
             }
