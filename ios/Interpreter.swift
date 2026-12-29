@@ -1,3 +1,4 @@
+
 import Foundation
 
 struct RunResult: Sendable {
@@ -19,6 +20,7 @@ enum Interpreter {
         case interpreter = 0
         case compiledSample = 1
         case blockSample = 2
+        case hybrid = 4
     }
 
     enum LoadError: LocalizedError {
@@ -38,6 +40,7 @@ enum Interpreter {
         case .interpreter: winpad_run
         case .compiledSample: winpad_run_aot
         case .blockSample: winpad_run_block
+        case .hybrid: winpad_run_hybrid
         }
         let bytes = try load(url)
         var report = [CChar](repeating: 0, count: 65_536)
