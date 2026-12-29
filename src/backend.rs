@@ -1,3 +1,4 @@
+
 //! Shared block dispatcher for native spans and checked portable execution.
 use crate::{
     cpu::{Cpu, Event},
@@ -82,6 +83,8 @@ enum Code {
     Aot(fn(&mut Cpu)),
     #[cfg(native_jit)]
     Jit(usize),
+    #[cfg(target_os = "ios")]
+    Apple(crate::apple_jit::Leaf),
 }
 struct NativeBlock {
     pc: u64,
@@ -103,6 +106,8 @@ pub struct Engine {
     by_pc: BTreeMap<u64, usize>,
     #[cfg(native_jit)]
     jit: Option<crate::jit::Jit>,
+    #[cfg(target_os = "ios")]
+    apple_disabled: bool,
     cache: Vec<Option<(u64, Instruction)>>,
 }
 impl Engine {
@@ -143,7 +148,7 @@ impl Engine {
 
     fn start(mode: Backend, linked: bool) -> Res<Self> {
         #[cfg(not(native_jit))]
-        if matches!(mode, Backend::Jit | Backend::Hybrid) {
+        if mode == Backend::Jit || (mode == Backend::Hybrid && !cfg!(target_os = "ios")) {
             return Err("JIT unavailable: no authorized backend configured".into());
         }
         Ok(Self {
@@ -163,6 +168,8 @@ impl Engine {
             by_pc: BTreeMap::new(),
             #[cfg(native_jit)]
             jit: None,
+            #[cfg(target_os = "ios")]
+            apple_disabled: false,
             cache: if mode == Backend::Interpreter {
                 vec![None; 4096]
             } else {
@@ -412,6 +419,16 @@ impl Engine {
                 return Ok(block);
             }
         }
+        #[cfg(target_os = "ios")]
+        if self.mode == Backend::Hybrid && !self.apple_disabled && self.stats.compilations < 512 {
+            let start = std::time::Instant::now();
+            if let Some(leaf) = crate::apple_jit::Leaf::compile(first.raw, &mut self.apple_disabled) {
+                block.bytes.extend(first.raw.to_le_bytes());
+                block.code = Code::Apple(leaf);
+                self.stats.compilations += 1;
+                self.stats.compile_time += start.elapsed();
+            }
+        }
         #[cfg(native_jit)]
         if matches!(self.mode, Backend::Jit | Backend::Hybrid)
             && self.stats.compilations < MAX_JIT_BLOCKS
@@ -495,6 +512,12 @@ impl Engine {
                     self.jit.as_ref().unwrap().run(id, cpu);
                     self.stats.jit_steps += len as u64;
                     self.stats.jit_calls += 1
+                }
+                #[cfg(target_os = "ios")]
+                Code::Apple(ref leaf) => {
+                    leaf.run(cpu);
+                    self.stats.jit_steps += 1;
+                    self.stats.jit_calls += 1;
                 }
                 Code::Fallback => unreachable!(),
             }
