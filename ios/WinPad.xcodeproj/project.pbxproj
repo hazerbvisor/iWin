@@ -1,0 +1,216 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+
+/* Begin PBXBuildFile section */
+        A00000000000000000000001 = {isa = PBXBuildFile; fileRef = B00000000000000000000001 /* WinPadApp.swift */; };
+        A00000000000000000000002 = {isa = PBXBuildFile; fileRef = B00000000000000000000002 /* Interpreter.swift */; };
+        A00000000000000000000003 = {isa = PBXBuildFile; fileRef = B00000000000000000000003 /* DisplaySurface.swift */; };
+        A00000000000000000000004 = {isa = PBXBuildFile; fileRef = B00000000000000000000004 /* MediaSetup.swift */; };
+        A00000000000000000000005 = {isa = PBXBuildFile; fileRef = B00000000000000000000005 /* hello.exe */; };
+        A00000000000000000000006 = {isa = PBXBuildFile; fileRef = B00000000000000000000006 /* draw.exe */; };
+        A00000000000000000000007 = {isa = PBXBuildFile; fileRef = B00000000000000000000007 /* services.exe */; };
+        A00000000000000000000008 = {isa = PBXBuildFile; fileRef = B00000000000000000000008 /* WinPadUITests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+        B00000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WinPadApp.swift; sourceTree = "<group>"; };
+        B00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Interpreter.swift; sourceTree = "<group>"; };
+        B00000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplaySurface.swift; sourceTree = "<group>"; };
+        B00000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaSetup.swift; sourceTree = "<group>"; };
+        B00000000000000000000005 = {isa = PBXFileReference; explicitFileType = file; path = ../fixtures/hello.exe; sourceTree = "<group>"; };
+        B00000000000000000000006 = {isa = PBXFileReference; explicitFileType = file; path = ../fixtures/draw.exe; sourceTree = "<group>"; };
+        B00000000000000000000007 = {isa = PBXFileReference; explicitFileType = file; path = ../fixtures/services.exe; sourceTree = "<group>"; };
+        B00000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/WinPadUITests.swift; sourceTree = "<group>"; };
+        B00000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WinPad.h; sourceTree = "<group>"; };
+        B0000000000000000000000A = {isa = PBXFileReference; explicitFileType = wrapper.application; path = WinPad.app; sourceTree = BUILT_PRODUCTS_DIR; };
+        B0000000000000000000000B = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = WinPadUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+        C00000000000000000000001 = {
+            isa = PBXGroup;
+            children = (
+                B00000000000000000000001, B00000000000000000000002,
+                B00000000000000000000003, B00000000000000000000004,
+                B00000000000000000000009, B00000000000000000000005,
+                B00000000000000000000006, B00000000000000000000007,
+                B00000000000000000000008, C00000000000000000000002,
+            );
+            sourceTree = "<group>";
+        };
+        C00000000000000000000002 = {
+            isa = PBXGroup;
+            name = Products;
+            children = (B0000000000000000000000A, B0000000000000000000000B,);
+            sourceTree = "<group>";
+        };
+
+        D00000000000000000000001 = {
+            isa = PBXProject;
+            attributes = { BuildIndependentTargetsInParallel = YES; LastUpgradeCheck = 1600; TargetAttributes = {
+                D00000000000000000000003 = { TestTargetID = D00000000000000000000002; };
+            }; };
+            buildConfigurationList = F00000000000000000000001;
+            compatibilityVersion = "Xcode 14.0";
+            developmentRegion = en;
+            knownRegions = (en, Base,);
+            mainGroup = C00000000000000000000001;
+            productRefGroup = C00000000000000000000002;
+            projectDirPath = "";
+            projectRoot = "";
+            targets = (D00000000000000000000002, D00000000000000000000003,);
+        };
+        D00000000000000000000002 = {
+            isa = PBXNativeTarget;
+            name = WinPad;
+            productName = WinPad;
+            productReference = B0000000000000000000000A;
+            productType = "com.apple.product-type.application";
+            buildConfigurationList = F00000000000000000000002;
+            buildPhases = (E00000000000000000000001, E00000000000000000000002, E00000000000000000000003,);
+            buildRules = ();
+            dependencies = ();
+        };
+        D00000000000000000000003 = {
+            isa = PBXNativeTarget;
+            name = WinPadUITests;
+            productName = WinPadUITests;
+            productReference = B0000000000000000000000B;
+            productType = "com.apple.product-type.bundle.ui-testing";
+            buildConfigurationList = F00000000000000000000003;
+            buildPhases = (E00000000000000000000004, E00000000000000000000005,);
+            buildRules = ();
+            dependencies = (D00000000000000000000004,);
+        };
+        D00000000000000000000004 = {
+            isa = PBXTargetDependency;
+            target = D00000000000000000000002;
+            targetProxy = D00000000000000000000005;
+        };
+        D00000000000000000000005 = {
+            isa = PBXContainerItemProxy;
+            containerPortal = D00000000000000000000001;
+            proxyType = 1;
+            remoteGlobalIDString = D00000000000000000000002;
+            remoteInfo = WinPad;
+        };
+
+        E00000000000000000000001 = {
+            isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; runOnlyForDeploymentPostprocessing = 0;
+            files = (A00000000000000000000001, A00000000000000000000002, A00000000000000000000003, A00000000000000000000004,);
+        };
+        E00000000000000000000002 = {
+            isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; runOnlyForDeploymentPostprocessing = 0;
+            files = ();
+        };
+        E00000000000000000000003 = {
+            isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; runOnlyForDeploymentPostprocessing = 0;
+            files = (A00000000000000000000005, A00000000000000000000006, A00000000000000000000007,);
+        };
+        E00000000000000000000004 = {
+            isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; runOnlyForDeploymentPostprocessing = 0;
+            files = (A00000000000000000000008,);
+        };
+        E00000000000000000000005 = {
+            isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; runOnlyForDeploymentPostprocessing = 0;
+            files = ();
+        };
+
+        F00000000000000000000001 = {
+            isa = XCConfigurationList; buildConfigurations = (F00000000000000000000011, F00000000000000000000012,);
+            defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;
+        };
+        F00000000000000000000002 = {
+            isa = XCConfigurationList; buildConfigurations = (F00000000000000000000021, F00000000000000000000022,);
+            defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;
+        };
+        F00000000000000000000003 = {
+            isa = XCConfigurationList; buildConfigurations = (F00000000000000000000031, F00000000000000000000032,);
+            defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;
+        };
+        F00000000000000000000011 = {
+            isa = XCBuildConfiguration; name = Debug;
+            buildSettings = {
+                CLANG_ENABLE_MODULES = YES;
+                CODE_SIGN_STYLE = Automatic;
+                CURRENT_PROJECT_VERSION = 1;
+                GENERATE_INFOPLIST_FILE = YES;
+                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+                MARKETING_VERSION = 0.1;
+                ONLY_ACTIVE_ARCH = YES;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SDKROOT = iphoneos;
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                SUPPORTS_MACCATALYST = NO;
+                SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+                SWIFT_VERSION = 5.0;
+                TARGETED_DEVICE_FAMILY = 2;
+            };
+        };
+        F00000000000000000000021 = {
+            isa = XCBuildConfiguration; name = Debug;
+            buildSettings = {
+                PRODUCT_BUNDLE_IDENTIFIER = org.example.WinPad;
+                INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+                INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+                INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+                SWIFT_OBJC_BRIDGING_HEADER = WinPad.h;
+                OTHER_LDFLAGS = ("$(inherited)", "-lwinpad",);
+                "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/../target/aarch64-apple-ios/release";
+                "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*][arch=arm64]" = "$(SRCROOT)/../target/aarch64-apple-ios-sim/release";
+                "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*][arch=x86_64]" = "$(SRCROOT)/../target/x86_64-apple-ios/release";
+            };
+        };
+        F00000000000000000000031 = {
+            isa = XCBuildConfiguration; name = Debug;
+            buildSettings = {
+                PRODUCT_BUNDLE_IDENTIFIER = org.example.WinPadUITests;
+                TEST_TARGET_NAME = WinPad;
+            };
+        };
+        F00000000000000000000012 = {
+            isa = XCBuildConfiguration; name = Release;
+            buildSettings = {
+                CLANG_ENABLE_MODULES = YES;
+                CODE_SIGN_STYLE = Automatic;
+                CURRENT_PROJECT_VERSION = 1;
+                GENERATE_INFOPLIST_FILE = YES;
+                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+                MARKETING_VERSION = 0.1;
+                ONLY_ACTIVE_ARCH = YES;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SDKROOT = iphoneos;
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                SUPPORTS_MACCATALYST = NO;
+                SWIFT_OPTIMIZATION_LEVEL = "-O";
+                SWIFT_VERSION = 5.0;
+                TARGETED_DEVICE_FAMILY = 2;
+            };
+        };
+        F00000000000000000000022 = {
+            isa = XCBuildConfiguration; name = Release;
+            buildSettings = {
+                PRODUCT_BUNDLE_IDENTIFIER = org.example.WinPad;
+                INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+                INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+                INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+                SWIFT_OBJC_BRIDGING_HEADER = WinPad.h;
+                OTHER_LDFLAGS = ("$(inherited)", "-lwinpad",);
+                "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/../target/aarch64-apple-ios/release";
+                "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*][arch=arm64]" = "$(SRCROOT)/../target/aarch64-apple-ios-sim/release";
+                "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*][arch=x86_64]" = "$(SRCROOT)/../target/x86_64-apple-ios/release";
+            };
+        };
+        F00000000000000000000032 = {
+            isa = XCBuildConfiguration; name = Release;
+            buildSettings = {
+                PRODUCT_BUNDLE_IDENTIFIER = org.example.WinPadUITests;
+                TEST_TARGET_NAME = WinPad;
+            };
+        };
+    };
+    rootObject = D00000000000000000000001;
+}

@@ -1,0 +1,3 @@
+LIBRARY wp-forward.dll
+EXPORTS
+    Answer=wp-core.Compute

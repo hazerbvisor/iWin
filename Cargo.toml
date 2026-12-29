@@ -1,0 +1,12 @@
+[package]
+name = "winpad"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[features]
+# Opt-in Linux x86_64 experiment. Never linked by the iPad app.
+llvm-jit = []
