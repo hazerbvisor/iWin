@@ -1,3 +1,4 @@
+
 # WinPad handoff
 
 ## Native block compiler
@@ -24,7 +25,7 @@ The table below gives median full launch times in milliseconds over 21 runs of `
 
 The ARM64 Linux build ran under QEMU 10.0.13 with ARM64 LLVM 19. All 21 runtime, delay-load and linked-module tests passed when the CLI subprocess also used the QEMU launcher. AOT, JIT and hybrid draw output matched the x86-64 interpreter byte for byte. These are emulation checks. Physical ARM64 performance remains unverified.
 
-The Swift 6.0.3 Linux bridge smoke test passed, including the complete pixel comparison. The offline iOS preparation script produced a Mach-O ARM64 static archive with the bridge exports and no LLVM ORC references. The existing unsigned Codemagic workflow is unchanged. Xcode linking, Codemagic execution, signing and physical iPad verification remain outstanding. iOS JIT remains unavailable.
+The Swift 6.0.3 Linux bridge smoke test passed, including the complete pixel comparison. The offline iOS preparation script produced a Mach-O ARM64 static archive with the bridge exports and no LLVM ORC references. The Codemagic workflow builds an ad-hoc signed IPA carrying `WinPad.entitlements` for later sideload re-signing. Xcode linking, Codemagic execution, final device signing and physical iPad verification remain outstanding. The iOS Hybrid scalar backend has not been verified on device.
 
 ## Historical checkpoints
 
