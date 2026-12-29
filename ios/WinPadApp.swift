@@ -1,3 +1,4 @@
+
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -35,7 +36,7 @@ private struct RuntimeView: View {
 
                 RuntimeStatusCard(selection: $sampleMode,
                                   actualMode: (running || (result?.status ?? -1) >= 0) ? lastMode : nil,
-                                  running: running)
+                                  running: running, report: result?.report)
 
                 GroupBox {
                     LazyVGrid(columns: actionColumns, alignment: .leading, spacing: 10) {
@@ -70,7 +71,7 @@ private struct RuntimeView: View {
         .navigationTitle("iWin")
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.data]) { selection in
             switch selection {
-            case .success(let url): start(url, mode: .interpreter)
+            case .success(let url): start(url, mode: sampleMode == .hybrid ? .hybrid : .interpreter)
             case .failure(let error):
                 let failure = error as NSError
                 if failure.domain != NSCocoaErrorDomain || failure.code != CocoaError.Code.userCancelled.rawValue {
@@ -247,6 +248,7 @@ private extension Interpreter.Mode {
         switch self {
         case .interpreter: "Interpreter"
         case .compiledSample: "Precompiled samples (AOT)"
+        case .hybrid: "Hybrid"
         case .blockSample: "Block interpreter"
         }
     }
@@ -259,6 +261,7 @@ private extension Interpreter.Mode {
         switch self {
         case .interpreter: "run.interpreted"
         case .compiledSample: "run.compiled"
+        case .hybrid: "run.hybrid"
         case .blockSample: "run.block"
         }
     }
@@ -270,6 +273,14 @@ private struct RuntimeStatusCard: View {
     @Binding var selection: Interpreter.Mode
     let actualMode: Interpreter.Mode?
     let running: Bool
+    let report: String?
+
+    private var jitStatus: String {
+        guard actualMode == .hybrid else { return "No native JIT run yet" }
+        if running { return "Running Hybrid…" }
+        let summary = report?.split(separator: "\n").dropFirst().first ?? ""
+        return summary.contains(", JIT 0 calls") ? "Not used on last run" : "Used on last run"
+    }
 
     private var compact: Bool { horizontalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize }
 
@@ -284,13 +295,13 @@ private struct RuntimeStatusCard: View {
             VStack(alignment: .leading, spacing: 12) {
                 statusLayout {
                     VStack(alignment: .leading, spacing: 4) {
-                        Label("Native JIT", systemImage: "bolt.slash")
+                        Label("Native JIT", systemImage: "bolt")
                             .font(.headline)
-                        Text("Unavailable in this build")
+                        Text(jitStatus)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("runtime.jit.status")
-                        Text("Backend not included; device permission not checked.")
+                        Text("Hybrid tries native arithmetic on iPadOS 17.4–18.x with StikDebug. Other instructions use AOT or the interpreter.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -319,7 +330,7 @@ private struct RuntimeStatusCard: View {
                 } else {
                     samplePicker.pickerStyle(.segmented)
                 }
-                Text("AOT and Block interpreter support eligible bundled samples only. Open EXE, delay import and bound reservation use Interpreter.")
+                Text("Open EXE uses Hybrid when selected, otherwise Interpreter. Only open trusted ARM64 programs. Delay import and bound reservation always use Interpreter.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -335,7 +346,8 @@ private struct RuntimeStatusCard: View {
             Text("Interpreter").tag(Interpreter.Mode.interpreter)
             Text("AOT").tag(Interpreter.Mode.compiledSample)
             Text("Block interpreter").tag(Interpreter.Mode.blockSample)
-        }
+            Text("Hybrid").tag(Interpreter.Mode.hybrid)
+        
         .disabled(running)
         .accessibilityIdentifier("mode.selector")
     }
