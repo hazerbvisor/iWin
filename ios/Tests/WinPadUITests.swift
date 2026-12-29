@@ -1,3 +1,4 @@
+
 import XCTest
 
 final class WinPadUITests: XCTestCase {
@@ -33,11 +34,12 @@ final class WinPadUITests: XCTestCase {
         for (option, status) in [
             ("Interpreter", "Interpreter"),
             ("AOT", "Precompiled samples (AOT)"),
-            ("Block interpreter", "Block interpreter")
+            ("Block interpreter", "Block interpreter"),
+            ("Hybrid", "Hybrid")
         ] {
             selectMode(option, in: app)
             reveal(jit, in: scroll)
-            XCTAssertEqual(jit.label, "Unavailable in this build")
+            XCTAssertEqual(jit.label, "No native JIT run yet")
             reveal(selected, in: scroll)
             XCTAssertEqual(selected.label, status)
         }
