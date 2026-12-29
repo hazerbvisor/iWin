@@ -11,14 +11,55 @@ unsafe extern "C" {
     fn __isPlatformVersionAtLeast(platform: u32, major: u32, minor: u32, patch: u32) -> i32;
 }
 
+use std::sync::Mutex;
+
+// One process-lifetime mapping; each live leaf exclusively leases one slot.
+struct Pool {
+    rx: usize,
+    rw: usize,
+    free: Vec<usize>,
+}
+static POOL: Mutex<Option<Pool>> = Mutex::new(None);
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub unsafe extern "C" fn winpad_install_pool(rx: usize, rw: usize, len: usize) -> i32 {
+    if rx == 0 || rw == 0 || rx.abs_diff(rw) < len || len < 4096 || (rx | rw) % 8 != 0 {
+        return 0;
+    }
+    let Ok(mut pool) = POOL.lock() else { return 0 };
+    if pool.is_some() { return 0; }
+    *pool = Some(Pool { rx, rw, free: (0..512).map(|i| i * 8).collect() });
+    1
+}
+
+#[cfg(target_os = "ios")]
+static DIRECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn winpad_direct_session() -> i32 {
+    let mut disabled = false;
+    if Leaf::direct(lower(0, 0x91000420).unwrap(), &mut disabled).is_none() { return 0; }
+    DIRECT.store(true, std::sync::atomic::Ordering::Release);
+    1
+}
+
 pub struct Leaf {
+    slot: Option<usize>,
     page: *mut c_void,
     site: Site,
 }
 
 impl Drop for Leaf {
     fn drop(&mut self) {
-        unsafe { munmap(self.page, 8); }
+        if let Some(offset) = self.slot {
+            if let Ok(mut guard) = POOL.lock() {
+                if let Some(pool) = guard.as_mut() { pool.free.push(offset); }
+            }
+        } else {
+            unsafe { munmap(self.page, 8); }
+        }
     }
 }
 
@@ -30,15 +71,35 @@ impl Leaf {
         *disabled = true;
         #[cfg(target_os = "ios")]
         if !cfg!(all(target_arch = "aarch64", not(target_abi = "sim")))
-            || unsafe { __isPlatformVersionAtLeast(2, 17, 4, 0) == 0
-                || __isPlatformVersionAtLeast(2, 19, 0, 0) != 0 } {
+            || unsafe { __isPlatformVersionAtLeast(2, 17, 4, 0) == 0 } {
             return None;
         }
+        #[cfg(target_os = "ios")]
+        if unsafe { __isPlatformVersionAtLeast(2, 26, 0, 0) != 0 }
+            && !DIRECT.load(std::sync::atomic::Ordering::Acquire) {
+            let mut guard = POOL.lock().ok()?;
+            let pool = guard.as_mut()?;
+            let offset = pool.free.pop()?;
+            let page = (pool.rx + offset) as *mut c_void;
+            let write = (pool.rw + offset) as *mut c_void;
+            unsafe {
+                write.cast::<[u32; 2]>().write([site.native_word, 0xd65f03c0]);
+                unsafe extern "C" { fn sys_dcache_flush(addr: *mut c_void, len: usize); }
+                sys_dcache_flush(write, 8);
+                sys_icache_invalidate(page, 8);
+            }
+            *disabled = false;
+            return Some(Self { page, site, slot: Some(offset) });
+        }
+        Self::direct(site, disabled)
+    }
+
+    fn direct(site: Site, disabled: &mut bool) -> Option<Self> {
         // Darwin MAP_PRIVATE | MAP_ANON. Never map writable and executable together.
         unsafe {
             let page = mmap(std::ptr::null_mut(), 8, 3, 0x1002, -1, 0);
             if page as isize == -1 { return None; }
-            let leaf = Self { page, site };
+            let leaf = Self { page, site, slot: None };
             if page.is_null() { return None; }
             page.cast::<[u32; 2]>().write([site.native_word, 0xd65f03c0]); // RET
             if mprotect(page, 8, 5) != 0 { return None; }
