@@ -28,6 +28,7 @@
         B00000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WinPad.h; sourceTree = "<group>"; };
         B0000000000000000000000A = {isa = PBXFileReference; explicitFileType = wrapper.application; path = WinPad.app; sourceTree = BUILT_PRODUCTS_DIR; };
         B0000000000000000000000B = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = WinPadUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        B0000000000000000000000C = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WinPad.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
         C00000000000000000000001 = {
@@ -37,7 +38,7 @@
                 B00000000000000000000003, B00000000000000000000004,
                 B00000000000000000000009, B00000000000000000000005,
                 B00000000000000000000006, B00000000000000000000007,
-                B00000000000000000000008, C00000000000000000000002,
+                B00000000000000000000008, B0000000000000000000000C, C00000000000000000000002,
             );
             sourceTree = "<group>";
         };
@@ -153,6 +154,7 @@
         F00000000000000000000021 = {
             isa = XCBuildConfiguration; name = Debug;
             buildSettings = {
+                CODE_SIGN_ENTITLEMENTS = WinPad.entitlements;
                 PRODUCT_BUNDLE_IDENTIFIER = org.example.WinPad;
                 INFOPLIST_KEY_CFBundleDisplayName = iWin;
                 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -194,6 +196,7 @@
         F00000000000000000000022 = {
             isa = XCBuildConfiguration; name = Release;
             buildSettings = {
+                CODE_SIGN_ENTITLEMENTS = WinPad.entitlements;
                 PRODUCT_BUNDLE_IDENTIFIER = org.example.WinPad;
                 INFOPLIST_KEY_CFBundleDisplayName = iWin;
                 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
