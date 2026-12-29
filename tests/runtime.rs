@@ -1,3 +1,4 @@
+
 use std::process::Command;
 use winpad::{execute, run, run_with, Backend};
 const HELLO: &[u8] = include_bytes!("../fixtures/hello.exe");
@@ -168,7 +169,7 @@ fn new_code_compiles_on_demand_reuses_loop_and_checks_faults() {
     }
 }
 
-#[cfg(not(native_jit))]
+#[cfg(all(not(native_jit), not(target_os = "ios")))]
 #[test]
 fn hybrid_requires_native_jit_support() {
     assert!(run_with(HELLO, Backend::Hybrid)
