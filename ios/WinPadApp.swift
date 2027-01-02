@@ -80,16 +80,16 @@ private final class DebugSession: ObservableObject {
         probing = true
         let state = iwin_debug_state()
         let before = iwin_phys_footprint()
-        Task.detached(priority: .userInitiated) { [weak self] in
+        Task.detached(priority: .userInitiated) { [session = self] in
             var buffer = [CChar](repeating: 0, count: 8192)
             let full = winpad_jit_probe(txm, state, &buffer, buffer.count)
             let body = String(cString: buffer)
             let after = iwin_phys_footprint()
             let text = "txm \(txm) state \(state) full \(full)\n\(body)footprint \(before >> 10) → \(after >> 10) KiB"
             await MainActor.run {
-                self?.probe = text
-                self?.probing = false
-                self?.message = "Probe finished. Restart the app before enabling JIT again."
+                session.probe = text
+                session.probing = false
+                session.message = "Probe finished. Restart the app before enabling JIT again."
             }
         }
         #endif
