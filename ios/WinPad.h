@@ -18,6 +18,14 @@
 #endif
 int32_t winpad_direct_session(void);
 int32_t winpad_install_pool(uintptr_t,uintptr_t,size_t);
+int32_t winpad_jit_probe(int32_t,int32_t,char*,size_t);
+
+static inline uint64_t iwin_phys_footprint(void) {
+    task_vm_info_data_t info = {0};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(),TASK_VM_INFO,(task_info_t)&info,&count) != KERN_SUCCESS) return 0;
+    return info.phys_footprint;
+}
 
 static inline int iwin_debug_state(void) {
     int (*status)(pid_t,unsigned,void*,size_t) = dlsym(RTLD_DEFAULT,"csops");

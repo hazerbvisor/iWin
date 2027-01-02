@@ -9,26 +9,36 @@ private final class DebugSession: ObservableObject {
     @Published var waiting = false
     @Published var ready = false
     @Published var message = "Not connected. Hybrid can still use AOT and interpretation."
+    @Published var probing = false
+    @Published var probe = ""
 
-    func connect() async {
+    private func preflight() -> Int32? {
         #if arch(arm64) && !targetEnvironment(simulator)
-        guard !waiting, !ready else { return }
         let initial = iwin_debug_state()
         guard initial >= 0 else {
             message = initial == -2 ? "Re-sign with get-task-allow enabled." : "Cannot check debugger status."
-            return
+            return nil
         }
         let txm = iwin_txm()
-        guard txm >= 0 else { message = "Cannot determine TXM support. JIT stays off."; return }
-        guard initial & 2 == 0 else { message = "Disconnect the existing debugger and retry."; return }
-        guard let id = Bundle.main.bundleIdentifier else { message = "Missing bundle ID."; return }
+        guard txm >= 0 else { message = "Cannot determine TXM support. JIT stays off."; return nil }
+        guard initial & 2 == 0 else { message = "Disconnect the existing debugger and retry."; return nil }
+        return txm
+        #else
+        message = "StikDebug requires a physical iPad."
+        return nil
+        #endif
+    }
+
+    private func attach(txm: Int32) async -> Bool {
+        #if arch(arm64) && !targetEnvironment(simulator)
+        guard let id = Bundle.main.bundleIdentifier else { message = "Missing bundle ID."; return false }
         var request = URLComponents()
         request.scheme = "stikdebug"
         request.host = "enable-jit"
         request.queryItems = [URLQueryItem(name: "bundle-id", value: id),
                               URLQueryItem(name: "pid", value: String(getpid()))]
         if txm == 1 { request.queryItems?.append(URLQueryItem(name: "script-name", value: "universal.js")) }
-        guard let url = request.url else { message = "Invalid StikDebug URL."; return }
+        guard let url = request.url else { message = "Invalid StikDebug URL."; return false }
         waiting = true
         defer { waiting = false }
         message = "Waiting for StikDebug…"
@@ -37,21 +47,51 @@ private final class DebugSession: ObservableObject {
         defer { if background != .invalid { app.endBackgroundTask(background) } }
         guard await app.open(url, options: [:]) else {
             message = "Could not open StikDebug. Check that it’s installed."
-            return
+            return false
         }
         let deadline = Date().addingTimeInterval(25)
         repeat {
-            let state = iwin_debug_state()
-            if state == (txm == 1 ? 3 : 1) {
-                ready = txm == 1 ? iwin_prepare_pool() == 1 : winpad_direct_session() == 1
-                message = ready ? "JIT ready for this session" : "Executable memory unavailable. Using AOT and interpretation."
-                return
-            }
+            if iwin_debug_state() == (txm == 1 ? 3 : 1) { return true }
             try? await Task.sleep(for: .milliseconds(100))
         } while Date() < deadline
         message = "Attachment timed out. Check StikDebug and retry."
+        return false
         #else
-        message = "StikDebug requires a physical iPad."
+        return false
+        #endif
+    }
+
+    func connect() async {
+        #if arch(arm64) && !targetEnvironment(simulator)
+        guard !waiting, !ready, let txm = preflight() else { return }
+        guard await attach(txm: txm) else { return }
+        ready = txm == 1 ? iwin_prepare_pool() == 1 : winpad_direct_session() == 1
+        message = ready ? "JIT ready for this session" : "Executable memory unavailable. Using AOT and interpretation."
+        #endif
+    }
+
+    /// One-shot measurement of the executable-memory budget. On TXM the probe
+    /// prepares its regions and detaches the debugger itself, so it has to run
+    /// before the pool is installed; relaunch the app to measure again.
+    func runProbe() async {
+        #if arch(arm64) && !targetEnvironment(simulator)
+        guard !waiting, !probing, !ready, let txm = preflight() else { return }
+        guard await attach(txm: txm) else { return }
+        probing = true
+        let state = iwin_debug_state()
+        let before = iwin_phys_footprint()
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var buffer = [CChar](repeating: 0, count: 8192)
+            let full = winpad_jit_probe(txm, state, &buffer, buffer.count)
+            let body = String(cString: buffer)
+            let after = iwin_phys_footprint()
+            let text = "txm \(txm) state \(state) full \(full)\n\(body)footprint \(before >> 10) → \(after >> 10) KiB"
+            await MainActor.run {
+                self?.probe = text
+                self?.probing = false
+                self?.message = "Probe finished. Restart the app before enabling JIT again."
+            }
+        }
         #endif
     }
 }
@@ -98,8 +138,16 @@ private struct RuntimeView: View {
                         Text(session.message).accessibilityIdentifier("runtime.jit.session")
                         if !session.ready {
                             Button("Enable JIT with StikDebug") { Task { await session.connect() } }
-                                .buttonStyle(.bordered).disabled(running || session.waiting)
+                                .buttonStyle(.bordered).disabled(running || session.waiting || session.probing)
+                            Button("Measure JIT memory") { Task { await session.runProbe() } }
+                                .buttonStyle(.bordered).disabled(running || session.waiting || session.probing)
+                            if session.probing { ProgressView("Probing executable memory…") }
                             Text("Use a development signature and enable Developer Mode. In LiveContainer, enable Use LiveContainer’s Bundle ID.").font(.caption)
+                        }
+                        if !session.probe.isEmpty {
+                            Text(session.probe).font(.system(.caption2, design: .monospaced))
+                                .textSelection(.enabled)
+                                .accessibilityIdentifier("runtime.jit.probe")
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
