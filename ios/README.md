@@ -7,6 +7,8 @@ The **Runtime** tab reads an ARM64 Windows EXE as data, runs it through the Rust
 
 The source includes a limited compile-only ARM64 arithmetic compiler for the three original bundled demos. It emits fixed-register scalar instructions as ordinary data and does not execute them. On the host, `cargo run --locked --offline -- arm64-compile-report` reports the number of lowered instruction sites. The separate iOS runtime reuses this lowering for Hybrid misses. The interpreter, bundled AOT and portable block dispatcher use supported runtime execution. Extended Virtual Addressing and Increased Memory Limit are requested by the Xcode project; effective capabilities depend on legitimate signing and device support.
 
+The Runtime tab also carries a one-shot **Measure JIT memory** button (before JIT is enabled): it reports how much executable memory the StikDebug path grants on this device and whether it stays writable after the debugger detaches. See [docs/jit-probe.md](../docs/jit-probe.md) for the steps and the result table.
+
 ## Build and test locally
 
 Run commands from the repository root. The Rust static library is built separately so Xcode needs no shell phases, extra sandbox permissions or downloaded build products. Re-run the preparation step after Rust changes.

@@ -28,6 +28,7 @@ mod heap_api;
 mod ir;
 #[cfg(native_jit)]
 mod jit;
+mod jit_probe;
 pub mod media;
 mod memory;
 pub mod pe;
