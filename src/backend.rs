@@ -119,7 +119,7 @@ impl Engine {
             }
         } else if mode != Backend::Interpreter {
             let id = identify(bytes)?;
-            if !matches!(id, 0..=2 | 11 | 13 | 15 | 17 | 19..=27 | 29..=32) {
+            if !matches!(id, 0..=2 | 11 | 13 | 15 | 17 | 19..=27 | 29..=33) {
                 return Err(
                     "compiled single-image mode requires a standalone bundled sample".into(),
                 );
@@ -568,6 +568,13 @@ mod tests {
         assert!(engine.step(&mut cpu, &mut mem).is_err());
         cpu.pc = 0;
         assert!(engine.step(&mut cpu, &mut mem).is_err());
+    }
+
+    #[test]
+    fn inline_svc_ends_a_block_before_execution() {
+        // An SVC outside the mapped stub region is never part of a native span.
+        assert!(ends_block(decode(0xd4000001)));
+        assert!(ends_block(decode(0xd4000001 | (0x1234u32 << 5))));
     }
 
     #[test]

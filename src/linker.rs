@@ -9,7 +9,13 @@ use crate::{
     pe::{self, Export, Image, Import},
     services, Backend, Outcome, Res, FUEL,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+enum Target {
+    Address(u64),
+    Trap(usize),
+    Syscall(&'static str),
+}
 
 pub(crate) const MAX_MODULES: usize = 33; // includes main exe
 pub(crate) const MAX_MAPPED: usize = 128 << 20;
@@ -23,6 +29,7 @@ struct Linker<'a, F> {
     deps: Vec<Vec<usize>>,
     images: Vec<(String, Image)>,
     traps: Vec<Import>,
+    syscalls: BTreeSet<&'static str>,
     bytes: usize,
 }
 impl<F: FnMut(&str) -> Res<Vec<u8>>> Linker<'_, F> {
@@ -74,7 +81,7 @@ impl<F: FnMut(&str) -> Res<Vec<u8>>> Linker<'_, F> {
         self.names.insert(name.into(), id);
         Ok(id)
     }
-    fn resolve(&mut self, mut importer: String, mut dll: String, mut symbol: String) -> Res<u64> {
+    fn resolve(&mut self, mut importer: String, mut dll: String, mut symbol: String) -> Res<Target> {
         let mut visited = std::collections::BTreeSet::new();
         for _ in 0..32 {
             dll = host_name(&dll)?;
@@ -87,17 +94,21 @@ impl<F: FnMut(&str) -> Res<Vec<u8>>> Linker<'_, F> {
             if !visited.insert((dll.clone(), symbol.clone())) {
                 return Err(format!("forwarder cycle at {dll}!{symbol}"));
             }
+            if let Some(canonical) = services::syscall_name(&dll, &symbol) {
+                self.syscalls.insert(canonical);
+                return Ok(Target::Syscall(canonical));
+            }
             if services::supported(&dll, &symbol) {
                 if self.traps.len() == MAX_IMPORTS {
                     return Err("too many linked host calls".into());
                 }
-                let target = TRAPS + 8 * self.traps.len() as u64;
+                let index = self.traps.len();
                 self.traps.push(Import {
                     dll,
                     name: symbol,
                     iat: 0,
                 });
-                return Ok(target);
+                return Ok(Target::Trap(index));
             }
             let importer_index = *self
                 .names
@@ -113,7 +124,7 @@ impl<F: FnMut(&str) -> Res<Vec<u8>>> Linker<'_, F> {
                 .get(&symbol)
                 .ok_or_else(|| format!("missing export {dll}!{symbol}"))?
             {
-                Export::Address(address) => return Ok(*address),
+                Export::Address(address) => return Ok(Target::Address(*address)),
                 Export::Forward(next) => {
                     let (d, s) = next.rsplit_once('.').ok_or("invalid export forwarder")?;
                     importer = dll;
@@ -153,6 +164,7 @@ pub fn run_linked_with<F: FnMut(&str) -> Res<Vec<u8>>>(
     let main = pe::load(bytes, None)?;
     let module = main.base;
     let pc = main.entry;
+    let main_len = main.bytes.len();
     let engine = Engine::new_linked(backend, bytes, &main)?;
     let mut linker = Linker {
         engine,
@@ -160,12 +172,14 @@ pub fn run_linked_with<F: FnMut(&str) -> Res<Vec<u8>>>(
         read,
         names: BTreeMap::from([(name.clone(), 0)]),
         deps: vec![Vec::new()],
-        bytes: main.bytes.len(),
+        bytes: main_len,
         images: vec![(name, main)],
         traps: Vec::new(),
+        syscalls: BTreeSet::new(),
     };
     let mut n = 0;
     let mut count = 0;
+    let mut pending = Vec::new();
     while n < linker.images.len() {
         let importer = linker.images[n].0.clone();
         for i in std::mem::take(&mut linker.images[n].1.imports) {
@@ -173,10 +187,31 @@ pub fn run_linked_with<F: FnMut(&str) -> Res<Vec<u8>>>(
             if count > MAX_IMPORTS {
                 return Err("guest import budget exceeded".into());
             }
-            let addr = linker.resolve(importer.clone(), i.dll, i.name)?;
-            linker.images[n].1.bytes[i.iat..i.iat + 8].copy_from_slice(&addr.to_le_bytes());
+            let target = linker.resolve(importer.clone(), i.dll, i.name)?;
+            pending.push((n, i.iat, target));
         }
         n += 1;
+    }
+    let syscalls: Vec<String> = linker.syscalls.iter().map(|s| (*s).to_owned()).collect();
+    for (image, iat, target) in pending {
+        let addr = match target {
+            Target::Address(address) => address,
+            Target::Trap(index) => TRAPS + 8 * index as u64,
+            Target::Syscall(name) => {
+                let slot = syscalls
+                    .binary_search_by(|n| n.as_str().cmp(name))
+                    .map_err(|_| "syscall table entry missing")?;
+                crate::memory::syscall_stub_address(slot)?
+            }
+        };
+        linker.images[image].1.bytes[iat..iat + 8].copy_from_slice(&addr.to_le_bytes());
+    }
+    for name in &syscalls {
+        linker.traps.push(Import {
+            dll: "ntdll.dll".into(),
+            name: name.clone(),
+            iat: 0,
+        });
     }
     linker.engine.finish_linked()?;
     let mut inits = Vec::new();
@@ -220,10 +255,12 @@ pub fn run_linked_with<F: FnMut(&str) -> Res<Vec<u8>>>(
         runtime.admit_initial(name, &mut im);
         mem.add_image(im);
     }
+    mem.map_syscall_stubs(syscalls.len())?;
     drive(
         mem,
         linker.engine,
         linker.traps,
+        syscalls,
         module,
         pc,
         FUEL,

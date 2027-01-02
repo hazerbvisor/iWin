@@ -76,6 +76,7 @@ fn main() {
         "input/input-foreign-dc.exe",
         "unwind/unwind-root.exe",
         "unwind/unwind-full-root.exe",
+        "syscall/syscall-root.exe",
     ]
     .iter()
     .enumerate()

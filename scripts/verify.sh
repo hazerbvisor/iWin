@@ -42,6 +42,8 @@ cargo run --locked --offline -- aot fixtures/unwind/unwind-root.exe
 cargo run --locked --offline -- inspect fixtures/unwind/unwind-full-root.exe
 cargo run --locked --offline -- run fixtures/unwind/unwind-full-root.exe
 cargo run --locked --offline -- aot fixtures/unwind/unwind-full-root.exe
+cargo run --locked --offline -- run fixtures/syscall/syscall-root.exe
+cargo run --locked --offline -- aot fixtures/syscall/syscall-root.exe
 if [[ "${1:-}" == "--llvm-jit" ]]; then
   cargo run --locked --offline --features llvm-jit -- link-jit fixtures/modules/client.exe fixtures/sample.apiset
   cargo run --locked --offline --features llvm-jit -- jit fixtures/tls-lifecycle/tls-root.exe
@@ -58,6 +60,7 @@ if [[ "${1:-}" == "--llvm-jit" ]]; then
   cargo run --locked --offline --features llvm-jit -- input-demo-jit A 140 90
   cargo run --locked --offline --features llvm-jit -- jit fixtures/unwind/unwind-root.exe
   cargo run --locked --offline --features llvm-jit -- jit fixtures/unwind/unwind-full-root.exe
+  cargo run --locked --offline --features llvm-jit -- jit fixtures/syscall/syscall-root.exe
 fi
 if command -v wimlib-imagex >/dev/null; then
   WINPAD_BIN="$PWD/target/debug/winpad" python3 tests/container_test.py
