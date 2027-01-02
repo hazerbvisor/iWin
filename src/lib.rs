@@ -405,13 +405,42 @@ fn launch(
 ) -> Res<Outcome> {
     let mut image = pe::load(bytes, base)?;
     let engine = backend::Engine::new(backend, bytes, &image)?;
-    let mut imports = std::mem::take(&mut image.imports);
-    for (i, imp) in imports.iter_mut().enumerate() {
-        if !services::supported(&imp.dll, &imp.name) {
+    let mut imports = Vec::new();
+    let mut syscall_names = std::collections::BTreeSet::new();
+    let mut bindings = Vec::new();
+    for imp in std::mem::take(&mut image.imports) {
+        let iat = imp.iat;
+        if let Some(canonical) = services::syscall_name(&imp.dll, &imp.name) {
+            syscall_names.insert(canonical);
+            bindings.push((iat, None, Some(canonical)));
+        } else if services::supported(&imp.dll, &imp.name) {
+            let index = imports.len();
+            imports.push(imp);
+            bindings.push((iat, Some(index), None));
+        } else {
             return Err(format!("unsupported import {}!{}", imp.dll, imp.name));
         }
-        let target = TRAPS + 8 * i as u64;
-        image.bytes[imp.iat..imp.iat + 8].copy_from_slice(&target.to_le_bytes());
+    }
+    let syscalls: Vec<String> = syscall_names.into_iter().map(str::to_owned).collect();
+    for (iat, trap, syscall) in bindings {
+        let target = match (trap, syscall) {
+            (Some(index), None) => TRAPS + 8 * index as u64,
+            (None, Some(name)) => {
+                let slot = syscalls
+                    .binary_search_by(|n| n.as_str().cmp(name))
+                    .map_err(|_| "syscall table entry missing")?;
+                memory::syscall_stub_address(slot)?
+            }
+            _ => return Err("invalid import binding".into()),
+        };
+        image.bytes[iat..iat + 8].copy_from_slice(&target.to_le_bytes());
+    }
+    for name in &syscalls {
+        imports.push(pe::Import {
+            dll: "ntdll.dll".into(),
+            name: name.clone(),
+            iat: 0,
+        });
     }
     let module = image.base;
     let pc = image.entry;
@@ -435,10 +464,13 @@ fn launch(
         imports.len(),
     );
     runtime.admit_initial("main.exe".into(), &mut image);
+    let mut mem = Memory::new(image);
+    mem.map_syscall_stubs(syscalls.len())?;
     drive(
-        Memory::new(image),
+        mem,
         engine,
         imports,
+        syscalls,
         module,
         pc,
         fuel,
@@ -454,6 +486,7 @@ fn drive<F: FnMut(&str) -> Res<Vec<u8>>>(
     mut mem: Memory,
     mut engine: backend::Engine,
     mut imports: Vec<pe::Import>,
+    syscalls: Vec<String>,
     module: u64,
     pc: u64,
     fuel: u64,
@@ -464,6 +497,10 @@ fn drive<F: FnMut(&str) -> Res<Vec<u8>>>(
     window: window::Window,
 ) -> Res<Outcome> {
     let started = Instant::now();
+    let trap_count = imports
+        .len()
+        .checked_sub(syscalls.len())
+        .ok_or("invalid syscall table")?;
     runtime.note_traps(&imports);
     // Command line comes from validated guest identity, never the host
     // executable path or environment. It is immutable throughout this run.
@@ -536,7 +573,22 @@ fn drive<F: FnMut(&str) -> Res<Vec<u8>>>(
         // Deadlines can expire during a guest quantum. Retire expired
         // waiters before handling a signal/release/exit at this boundary.
         refresh_waits(&mut threads, &mut objects, Instant::now())?;
+        let event = match event {
+            Event::Syscall(slot) => {
+                let index = trap_count
+                    .checked_add(slot)
+                    .ok_or("invalid syscall slot")?;
+                let imp = imports.get(index).ok_or("invalid syscall slot")?;
+                if syscalls.get(slot).map(String::as_str) != Some(imp.name.as_str()) {
+                    return Err("syscall stub table mismatch".into());
+                }
+                mem.verify_syscall_stub(slot)?;
+                Event::Import(index)
+            }
+            other => other,
+        };
         match event {
+            Event::Syscall(_) => unreachable!(),
             Event::Quantum => (),
             Event::Return(status) => {
                 let t = &mut threads[id];

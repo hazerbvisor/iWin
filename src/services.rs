@@ -10,6 +10,21 @@ const MAX_FILE: usize = 256 * 1024;
 pub const THREAD_BASE: u64 = 0x300;
 const INVALID: u64 = u64::MAX;
 
+/// Canonical NT syscall names served through the synthetic stub table.
+/// User-mode `Zw` aliases are the same kernel service as `Nt`.
+pub fn syscall_name(dll: &str, name: &str) -> Option<&'static str> {
+    if !dll.eq_ignore_ascii_case("ntdll.dll") {
+        return None;
+    }
+    match name {
+        "NtQuerySystemTime" | "ZwQuerySystemTime" => Some("NtQuerySystemTime"),
+        "NtAllocateVirtualMemory" | "ZwAllocateVirtualMemory" => Some("NtAllocateVirtualMemory"),
+        "NtFreeVirtualMemory" | "ZwFreeVirtualMemory" => Some("NtFreeVirtualMemory"),
+        "RtlCaptureStackBackTrace" => Some("RtlCaptureStackBackTrace"),
+        _ => None,
+    }
+}
+
 pub fn supported(dll: &str, name: &str) -> bool {
     match dll.to_ascii_lowercase().as_str() {
         "kernel32.dll" => matches!(
@@ -390,5 +405,28 @@ mod tests {
             assert!(path(bad).is_err())
         }
         assert_eq!(path(r"C:\Hello.Txt").unwrap(), r"c:\hello.txt");
+    }
+}
+
+#[cfg(test)]
+mod syscall_tests {
+    use super::*;
+
+    #[test]
+    fn nt_and_zw_aliases_share_one_canonical_name() {
+        assert_eq!(
+            syscall_name("ntdll.dll", "NtQuerySystemTime"),
+            Some("NtQuerySystemTime")
+        );
+        assert_eq!(
+            syscall_name("NTDLL.DLL", "ZwQuerySystemTime"),
+            Some("NtQuerySystemTime")
+        );
+        assert_eq!(
+            syscall_name("ntdll.dll", "NtAllocateVirtualMemory"),
+            Some("NtAllocateVirtualMemory")
+        );
+        assert_eq!(syscall_name("kernel32.dll", "NtQuerySystemTime"), None);
+        assert_eq!(syscall_name("ntdll.dll", "NtUnknown"), None);
     }
 }

@@ -13,6 +13,21 @@ const THREAD_STRIDE: u64 = 0x10_0000;
 const TLS_VECTOR_OFFSET: u64 = 0x50000;
 pub const RETURN: u64 = 0x7200_0000_0000;
 pub const TRAPS: u64 = RETURN + 0x1000;
+pub const SVC_STUBS: u64 = RETURN + 0x100_0000;
+pub const MAX_SYSCALL_SLOTS: usize = 4096;
+const SVC_RET: u32 = 0xd65f03c0;
+
+pub(crate) fn svc_word(slot: usize) -> Res<u32> {
+    let slot = u16::try_from(slot).map_err(|_| "syscall slot exceeds svc immediate")?;
+    Ok(0xd4000001 | ((slot as u32) << 5))
+}
+pub(crate) fn syscall_stub_address(slot: usize) -> Res<u64> {
+    svc_word(slot)?;
+    if slot >= MAX_SYSCALL_SLOTS {
+        return Err("syscall slot limit exceeded".into());
+    }
+    Ok(SVC_STUBS + 8 * slot as u64)
+}
 
 struct Region {
     base: u64,
@@ -299,6 +314,50 @@ impl Memory {
             self.locate(addr, n, 'W').map(|_| ())
         }
     }
+    /// Map one immutable executable `svc #slot; ret` stub per bound syscall.
+    /// Stub numbers are assigned by the deterministic per-run name table.
+    pub(crate) fn map_syscall_stubs(&mut self, count: usize) -> Res<()> {
+        if count > MAX_SYSCALL_SLOTS {
+            return Err("syscall slot limit exceeded".into());
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let end = SVC_STUBS + 8 * count as u64;
+        if self
+            .0
+            .iter()
+            .any(|r| r.base < end && SVC_STUBS < r.base + r.data.len() as u64)
+        {
+            return Err("syscall stub region overlaps a guest mapping".into());
+        }
+        let mut data = Vec::with_capacity(8 * count);
+        for slot in 0..count {
+            data.extend(svc_word(slot)?.to_le_bytes());
+            data.extend(SVC_RET.to_le_bytes());
+        }
+        self.0.push(Region {
+            base: SVC_STUBS,
+            data,
+            r: true,
+            w: false,
+            x: true,
+        });
+        Ok(())
+    }
+    /// Validate the exact immutable stub bytes before answering a trap.
+    pub(crate) fn verify_syscall_stub(&self, slot: usize) -> Res<()> {
+        let expected = svc_word(slot)?;
+        let pc = syscall_stub_address(slot)?;
+        let (i, j) = self.locate(pc, 8, 'X')?;
+        let region = &self.0[i];
+        let bytes = [expected.to_le_bytes(), SVC_RET.to_le_bytes()].concat();
+        if region.w || region.data[j..j + 8] != bytes {
+            return Err(format!("invalid syscall stub at {pc:#x}"));
+        }
+        Ok(())
+    }
+
     pub fn fetch(&self, pc: u64) -> Res<u32> {
         Ok(u32::from_le_bytes(
             self.fetch_bytes(pc, 4)?.try_into().unwrap(),
@@ -378,6 +437,31 @@ impl Memory {
 mod tests {
     use super::*;
     use crate::pe;
+    #[test]
+    fn syscall_stub_region_is_immutable_and_checked() {
+        let image =
+            pe::load(include_bytes!("../fixtures/syscall/syscall-root.exe"), None).unwrap();
+        let mut mem = Memory::new(image);
+        mem.map_syscall_stubs(3).unwrap();
+        for slot in 0..3 {
+            mem.verify_syscall_stub(slot).unwrap();
+        }
+        assert!(mem.verify_syscall_stub(3).is_err());
+        assert!(mem.store(SVC_STUBS, 4, 0).is_err());
+        let region = mem
+            .0
+            .iter_mut()
+            .find(|r| r.base == SVC_STUBS)
+            .expect("stub region");
+        assert!(region.r && !region.w && region.x);
+        assert_eq!(
+            region.data[..8],
+            [svc_word(0).unwrap().to_le_bytes(), SVC_RET.to_le_bytes()].concat()
+        );
+        region.data[0] ^= 1;
+        assert!(mem.verify_syscall_stub(0).is_err());
+    }
+
     #[test]
     fn tls_copied_per_thread_and_released_only_after_lifecycle() {
         let image = pe::load(include_bytes!("../fixtures/tls/tls-root.exe"), None).unwrap();

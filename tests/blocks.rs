@@ -111,6 +111,10 @@ const STANDALONE: &[(&str, &[u8])] = &[
         "unwind-full-root",
         include_bytes!("../fixtures/unwind/unwind-full-root.exe"),
     ),
+    (
+        "syscall-root",
+        include_bytes!("../fixtures/syscall/syscall-root.exe"),
+    ),
 ];
 
 #[test]

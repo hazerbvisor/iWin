@@ -2,7 +2,7 @@
 use crate::{
     backend::Engine,
     ir::{Instruction, Op},
-    memory::{Memory, RETURN, TRAPS},
+    memory::{Memory, MAX_SYSCALL_SLOTS, RETURN, SVC_STUBS, TRAPS},
     Res,
 };
 
@@ -21,6 +21,7 @@ pub enum Event {
     Quantum,
     Return(u32),
     Import(usize),
+    Syscall(usize),
 }
 
 fn signed(x: u32, bits: u32) -> u64 {
@@ -76,6 +77,14 @@ impl Cpu {
         *remaining -= 1;
         if self.pc == RETURN {
             return Ok(Some(Event::Return(self.x[0] as u32)));
+        }
+        if self.pc >= SVC_STUBS
+            && self.pc < SVC_STUBS + 8 * MAX_SYSCALL_SLOTS as u64
+            && self.pc % 8 == 0
+        {
+            let slot = ((self.pc - SVC_STUBS) / 8) as usize;
+            self.pc = self.x[30];
+            return Ok(Some(Event::Syscall(slot)));
         }
         if self.pc >= TRAPS && self.pc % 8 == 0 {
             let slot = (self.pc - TRAPS) / 8;
